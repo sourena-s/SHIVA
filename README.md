@@ -72,6 +72,37 @@ Output: `{out}.{pheno}.{model}.{method}.tsv` with N, EAF, INFO (IMPUTE info scor
 genotype parameter, `TEST` (WALD / SCORE / LRT), χ², df, P, −log10 P, and a `NOTE` column
 (`separation`, `singular`, `score_failed_em_lrt`, …).
 
+### Adaptive permutation with exchangeability blocks (`--perm`)
+
+```bash
+plink2_gpu --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi \
+  --covar cov.txt --covar-name age,sex,PC1-PC10 --assoc --method expected \
+  --perm --eb eb.csv --perm-batch 1000 --perm-max 1000000 --perm-hits 10 --out res
+```
+
+* **Exchangeability blocks** use FSL PALM's `-eb` format and rules (Winkler et al. 2015):
+  * one column: positive indices mean **within-block** shuffling; negative indices mean
+    **whole-block** shuffling (equal-size blocks move as units, order inside kept);
+  * several columns (leftmost = highest level, e.g. HCP family structure): each value is a node
+    whose children are the next column's values. A negative node shuffles its children as whole
+    units (they must have identical structure), a positive node keeps them in place. Observations
+    are the leaves.
+  * The file has one row per sample, either in the genotype file's sample order (as in PALM) or
+    with the IID as the first column. Without `--eb`, all samples are exchangeable.
+  * Samples dropped for missing data can break the equal-size requirement of whole blocks; this
+    is reported as an error (as in PALM).
+* **Permutation scheme**: Freedman–Lane (covariate residuals are permuted and re-residualised),
+  with the same statistic as the observed one: the OLS Wald χ² for `--method expected`, the
+  missing-data score statistic for `--method score`, for any `--model`. Like PALM, binary
+  phenotypes are permuted under the linear model.
+* **Adaptive stopping** (Besag & Clifford): permutations run in batches of `--perm-batch`; a variant
+  stops once `--perm-hits` permuted statistics reach its observed one (EMP_P = hits/nperm), otherwise
+  it continues to `--perm-max` (EMP_P = (hits+1)/(nperm+1)). All variants use the same permutations
+  (seeded by `--seed`).
+* Each batch is one GEMM of the permuted residuals against the genotype moments, so it runs on
+  the GPU. Output: `{out}.{pheno}.{model}.{method}.perm.tsv` with CHISQ, asymptotic P, EMP_P, NPERM, HITS.
+* Not included: sign-flipping (PALM `-ise`) and variance groups (`-vg`).
+
 **Joint multi-phenotype test** (`--mpheno-joint`, quantitative traits): multivariate regression on
 the expected encoding, Wilks' Λ with Bartlett's χ² approximation (df = traits × model df).
 
@@ -124,6 +155,7 @@ Gene sets run in parallel across threads; rare-variant genotypes are held sparse
 |---|---|---|
 | Genotype moments for a chunk of variants (probabilities → E[x], E[xx'], …) | kernel | OpenMP |
 | `expected` / `threshold` linear regression, `score` tests (QT and BT), multi-phenotype test, step-2 score tests | one GEMM per chunk & phenotype | BLAS |
+| Permutations (`--perm`): re-residualisation and statistics for a batch of permutations | GEMM per batch | BLAS |
 | Step 1: covariate projection, X'X per fold, level-0/1 predictions, W'VW for ridge-logistic | GEMM | BLAS |
 | Per-variant fits: `ml`, `em`, `newml`, logistic `expected`/`threshold`, interaction tests, Firth, SPA | — | OpenMP across variants |
 | Gene-based tests (sparse) | — | OpenMP across genes |
@@ -151,11 +183,15 @@ the binary against independently written Python (statsmodels, scipy, numpy):
 | SKAT | Monte Carlo (10⁶ draws) + χ² bounds | within 3.1 SE |
 | SKAT-O | fully simulated SKAT-O (no shared code) and a port of the SKAT R algorithm | within MC error (e.g. 0.0935 vs 0.0933) |
 | gene tests on a null phenotype | KS test of uniformity | p = 0.63 |
+| `--perm` trees: within-block, whole-block, multi-level (HCP-like families) | constraints checked on 2,000–3,000 drawn permutations; χ² uniformity | all respected; uniform |
+| `--perm` statistics (expected, score) | independent Freedman–Lane in numpy with the same permutations | identical hit counts |
+| `--perm` on a null phenotype | asymptotic p | Spearman 0.998 |
 
 ```bash
 python3 tests/simulate.py testdata
 python3 tests/check_assoc.py   build/plink2_gpu testdata
 python3 tests/check_regenie.py build/plink2_gpu testdata
+python3 tests/check_perm.py    build/plink2_gpu testdata
 tests/gpu_parity.sh build-cuda/plink2_gpu        # on a GPU machine
 ```
 

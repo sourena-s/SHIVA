@@ -57,6 +57,9 @@ Analysis (choose one):
       --interaction NAME       SNP x covariate interaction (NAME in --covar-name, or "sex")
       --full                   also report covariate effects (ml/em/newml)
       --min-maf X --min-info X
+      --perm [--eb FILE] [--perm-max N (100000)] [--perm-batch B (1000)] [--perm-hits H (10)]
+                               adaptive permutation p-values (Freedman-Lane, methods expected/score)
+                               with FSL PALM exchangeability blocks (single- or multi-level)
   --mpheno-joint         joint multi-phenotype test (quantitative traits, expected dosage)
   --step1                REGENIE-style step 1: whole-genome ridge regression, LOCO predictions
       --bsize N (1000) --cv K (5) --h2-grid a,b,..
@@ -106,7 +109,7 @@ static std::vector<double> parse_list(const std::string& s) {
 
 Options parse_options(int argc, char** argv) {
   Options o;
-  std::set<std::string> no_arg = {"--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
+  std::set<std::string> no_arg = {"--perm", "--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
                                   "--qt", "--full", "--help", "-h"};
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
@@ -208,7 +211,13 @@ Options parse_options(int argc, char** argv) {
       if (w.size() != 2) fail("--vc-weights needs two values a,b");
       o.vc_beta_a = w[0];
       o.vc_beta_b = w[1];
-    } else if (k == "--ultra-rare-mac") o.ultra_rare_mac = std::atof(v.c_str());
+    } else if (k == "--perm") o.perm = true;
+    else if (k == "--eb") o.eb_file = v;
+    else if (k == "--perm-max") o.perm_max = std::atol(v.c_str());
+    else if (k == "--perm-batch") o.perm_batch = std::atol(v.c_str());
+    else if (k == "--perm-hits") o.perm_hits = std::atol(v.c_str());
+    else if (k == "--perm-dump") o.perm_dump = std::atol(v.c_str());
+    else if (k == "--ultra-rare-mac") o.ultra_rare_mac = std::atof(v.c_str());
     else fail("unknown option " + k + " (see --help)");
   }
   const int ngeno = !o.bgen.empty() + !o.gen.empty() + !o.bed.empty();
@@ -219,6 +228,14 @@ Options parse_options(int argc, char** argv) {
   if (o.mode == Mode::Step2 && o.pred_list.empty()) fail("--step2 needs --pred");
   if (o.gene_based() && (o.anno_file.empty() || o.mask_def.empty()))
     fail("gene-based tests need --anno-file, --set-list and --mask-def");
+  if (!o.eb_file.empty() && !o.perm) fail("--eb is used with --perm");
+  if (o.perm) {
+    if (o.mode != Mode::Assoc) fail("--perm is available with --assoc");
+    if (o.method != Method::Expected && o.method != Method::Score)
+      fail("--perm supports --method expected or score");
+    if (o.perm_batch < 1 || o.perm_max < o.perm_batch || o.perm_hits < 1)
+      fail("--perm needs --perm-batch >= 1, --perm-max >= --perm-batch and --perm-hits >= 1");
+  }
   if (o.mode == Mode::Assoc && o.method == Method::NewML) {
     for (auto m : o.models)
       if (m != GeneticModel::Additive) fail("--method newml supports only --model add (as in SNPTEST)");

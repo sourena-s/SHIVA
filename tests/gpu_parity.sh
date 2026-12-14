@@ -25,6 +25,7 @@ run_both() {  # name, args...
 run_both expected "${G[@]}" "${COV[@]}" --pheno-name qt,bt --assoc --method expected --model add,gen
 run_both score    "${G[@]}" "${COV[@]}" --pheno-name qt,bt --assoc --method score --model add,dom
 run_both thresh   "${G[@]}" "${COV[@]}" --pheno-name qt --assoc --method threshold
+run_both perm     "${G[@]}" "${COV[@]}" --pheno-name qt2 --assoc --method score --perm --perm-batch 200 --perm-max 2000
 run_both mpheno   "${G[@]}" "${COV[@]}" --pheno-name qt,qt2 --mpheno-joint
 run_both step1    --bed "$D/geno" --pheno "$D/pheno.txt" "${COV[@]}" --pheno-name qt,bt --step1 --bsize 100
 "$BIN" "${G[@]}" "${COV[@]}" --pheno-name qt,bt --step2 --pred "$D/cpu_step1_pred.list" --device cpu --out "$D/cpu_step2" > /dev/null 2>&1

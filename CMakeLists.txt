@@ -38,6 +38,8 @@ set(PG_SOURCES
   src/regenie2.cpp
   src/genetests.cpp
   src/vctests.cpp
+  src/permtree.cpp
+  src/permassoc.cpp
 )
 
 if(PG_CUDA)

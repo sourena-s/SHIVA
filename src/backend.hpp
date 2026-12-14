@@ -55,6 +55,8 @@ class Backend {
                              DMat& out) = 0;
   // dst = diag(w) * src, with w a host vector of length src.r.
   virtual void row_scale(const DMat& src, const double* w, DMat& dst) = 0;
+  // dst = src .* src (elementwise square)
+  virtual void square(const DMat& src, DMat& dst) = 0;
   virtual void sync() {}
 };
 

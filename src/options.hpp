@@ -59,6 +59,14 @@ struct Options {
   double vc_beta_a = 1.0, vc_beta_b = 25.0;
   double ultra_rare_mac = 10.0;
 
+  // adaptive permutation (PALM-style exchangeability blocks)
+  bool perm = false;
+  std::string eb_file;
+  long perm_max = 100000;
+  long perm_batch = 1000;
+  long perm_hits = 10;
+  long perm_dump = 0;
+
   bool gene_based() const { return !set_list.empty(); }
 };
 

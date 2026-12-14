@@ -41,7 +41,10 @@ int main(int argc, char** argv) {
     Dataset ds = build_dataset(opt, *geno);
     const double t0 = wall_seconds();
     switch (opt.mode) {
-      case Mode::Assoc: run_assoc(opt, *geno, ds, *be); break;
+      case Mode::Assoc:
+        if (opt.perm) run_assoc_perm(opt, *geno, ds, *be);
+        else run_assoc(opt, *geno, ds, *be);
+        break;
       case Mode::MultiPheno: run_mpheno(opt, *geno, ds, *be); break;
       case Mode::Step1: run_step1(opt, *geno, ds, *be); break;
       case Mode::Step2: run_step2(opt, *geno, ds, *be); break;

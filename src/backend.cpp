@@ -119,6 +119,15 @@ class CpuBackend : public Backend {
     for (long j = 0; j < static_cast<long>(src.c); ++j)
       for (size_t i = 0; i < src.r; ++i) dst.p[i + j * dst.ld] = w[i] * src.p[i + j * src.ld];
   }
+  void square(const DMat& src, DMat& dst) override {
+    if (dst.r != src.r || dst.c != src.c) fail("internal: square shape mismatch");
+#pragma omp parallel for schedule(static)
+    for (long j = 0; j < static_cast<long>(src.c); ++j)
+      for (size_t i = 0; i < src.r; ++i) {
+        const double x = src.p[i + j * src.ld];
+        dst.p[i + j * dst.ld] = x * x;
+      }
+  }
 };
 
 }  // namespace

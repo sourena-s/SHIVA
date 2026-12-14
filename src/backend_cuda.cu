@@ -85,6 +85,16 @@ __global__ void row_scale_kernel(const double* __restrict__ src, size_t lds,
   if (i < r && j < c) dst[i + j * ldd] = w[i] * src[i + j * lds];
 }
 
+__global__ void square_kernel(const double* __restrict__ src, size_t lds, double* __restrict__ dst,
+                              size_t ldd, size_t r, size_t c) {
+  const size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+  const size_t j = blockIdx.y;
+  if (i < r && j < c) {
+    const double x = src[i + j * lds];
+    dst[i + j * ldd] = x * x;
+  }
+}
+
 namespace {
 
 class CudaBackend : public Backend {
@@ -183,6 +193,12 @@ class CudaBackend : public Backend {
     CUDA_OK(cudaMemcpy(dw_, w, src.r * sizeof(double), cudaMemcpyHostToDevice));
     dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(src.c));
     row_scale_kernel<<<grid, 256>>>(src.p, src.ld, dw_, dst.p, dst.ld, src.r, src.c);
+    CUDA_OK(cudaGetLastError());
+  }
+  void square(const DMat& src, DMat& dst) override {
+    if (dst.r != src.r || dst.c != src.c) fail("internal: square shape mismatch");
+    dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(src.c));
+    square_kernel<<<grid, 256>>>(src.p, src.ld, dst.p, dst.ld, src.r, src.c);
     CUDA_OK(cudaGetLastError());
   }
   void sync() override { CUDA_OK(cudaDeviceSynchronize()); }
