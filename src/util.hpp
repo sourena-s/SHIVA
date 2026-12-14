@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -57,6 +59,28 @@ class TsvWriter {
  private:
   FILE* f_ = nullptr;
   std::string path_;
+};
+
+// Collects the first exception thrown inside an OpenMP region so it can be
+// rethrown outside (exceptions must not escape a parallel region).
+class OmpException {
+ public:
+  template <class F>
+  void run(F&& f) {
+    try {
+      f();
+    } catch (...) {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (!ep_) ep_ = std::current_exception();
+    }
+  }
+  void rethrow() {
+    if (ep_) std::rethrow_exception(ep_);
+  }
+
+ private:
+  std::exception_ptr ep_;
+  std::mutex mu_;
 };
 
 std::string fmt_g(double v, int prec = 6);  // NA for non-finite

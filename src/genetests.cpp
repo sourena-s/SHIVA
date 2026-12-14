@@ -130,8 +130,9 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
 
     const std::vector<size_t>& chr_sets = it->second;
     std::vector<std::vector<std::string>> set_rows(chr_sets.size(), std::vector<std::string>(q));
-#pragma omp parallel for schedule(dynamic, 1)
-    for (long si = 0; si < static_cast<long>(chr_sets.size()); ++si) {
+    size_t nfail = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : nfail)
+    for (long si = 0; si < static_cast<long>(chr_sets.size()); ++si) try {
       const size_t s = chr_sets[si];
       const GeneSet& gs = sets[s];
       std::vector<const SparseVar*> vars;
@@ -195,7 +196,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
           const size_t m = vv.size();
           if (m == 0) {
             for (size_t j = 0; j < q; ++j) set_rows[si][j] += rows[j].str();
-            continue;
+            continue;  // next mask
           }
           // triplets sorted by sample for G'VG accumulation
           std::vector<std::tuple<uint32_t, uint32_t, float>> trip;
@@ -290,7 +291,11 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
         }
         for (size_t j = 0; j < q; ++j) set_rows[si][j] += rows[j].str();
       }
+    } catch (const std::exception&) {
+      for (auto& r : set_rows[si]) r.clear();
+      ++nfail;
     }
+    if (nfail) log_msg("Warning: %zu set(s) on chromosome %s failed numerically and were skipped", nfail, chr.c_str());
     for (const auto& sr : set_rows)
       for (size_t j = 0; j < q; ++j) outs[j]->write(sr[j]);
     store.clear();

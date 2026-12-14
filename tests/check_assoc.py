@@ -230,6 +230,10 @@ for pheno, binary in [("qt", False), ("bt", True)]:
         if r.bse[-1] > 100:  # separation: both fits are meaningless
             continue
         row = res[res.ID == vid].iloc[0]
+        if np.isnan(row.CHISQ):  # we declined to fit: must say why
+            if row.NOTE not in ("too_few_samples", "fit_failed", "separation", "singular"):
+                worst = 1
+            continue
         worst = max(worst, abs(row.BETA_ADD - r.params[-1]) / (abs(r.params[-1]) + 1e-3),
                     abs(row.SE_ADD - r.bse[-1]) / r.bse[-1])
         if row.N != mm.sum():

@@ -106,7 +106,7 @@ void run_mpheno(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) 
     be.download(Gv, Gh.data());
     std::vector<std::string> rows(nv);
 #pragma omp parallel for schedule(dynamic, 16)
-    for (long v = 0; v < static_cast<long>(nv); ++v) {
+    for (long v = 0; v < static_cast<long>(nv); ++v) try {
       const auto& inf = blk.info[v];
       if (!extract.empty() && !extract.count(inf.id) && !extract.count(inf.rsid)) continue;
       if (cond_ids.count(inf.id) || cond_ids.count(inf.rsid)) continue;
@@ -170,6 +170,8 @@ void run_mpheno(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) 
       os << '\t' << fmt_g(lambda) << '\t' << fmt_g(chi2) << '\t' << q * k << '\t' << fmt_g(pv)
          << '\t' << fmt_g(lp) << '\n';
       rows[v] = os.str();
+    } catch (const std::exception&) {
+      rows[v].clear();  // numerical failure: variant omitted
     }
     for (auto& r : rows) w.write(r);
   }

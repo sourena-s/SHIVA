@@ -354,7 +354,7 @@ void run_step2(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
           Vec cvx(p);
           for (size_t c = 0; c < p; ++c) cvx[c] = g(3 + c, 0);
           Vec sol = cvx;
-          chol_solve(nul.CtVC_chol, sol);
+          chol_solve(nul.CtVC_chol, sol);  // factor of the null model; cannot fail here
           const double Var = xvx - dot(cvx.data(), sol.data(), p);
           Vec xd;
           const Vec* xp = nullptr;
@@ -368,7 +368,13 @@ void run_step2(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
             xp = &xd;
             ++ncorr;
           }
-          Step2Stat st = step2_finish(ds, nul, U, Var, xp, opt);
+          Step2Stat st;
+          try {
+            st = step2_finish(ds, nul, U, Var, xp, opt);
+          } catch (const std::exception&) {
+            st.beta = st.se = st.chi2 = st.log10p = std::numeric_limits<double>::quiet_NaN();
+            st.note = "TEST_FAIL";
+          }
           size_t nused = 0;
           for (size_t i = 0; i < N; ++i) nused += nul.mask[i];
           const auto& inf = blk.info[v];

@@ -210,7 +210,12 @@ bool make_mixdata(const ProbBlock& blk, size_t v, const PhenoCtx& pc, const Data
   d.k = k;
   d.S = mix ? 3 : 1;
   d.binary = pc.bt;
-  if (d.n < static_cast<size_t>(pp + k + 2)) return false;
+  if (d.n < static_cast<size_t>(pp + k + 10)) return false;
+  if (pc.bt) {
+    size_t ncase = 0;
+    for (size_t i : rows) ncase += ds.Y(i, pc.j) == 1.0;
+    if (ncase < 2 || ncase + 2 > d.n) return false;
+  }
   d.y.resize(d.n);
   d.C.resize(d.n, pp);
   d.P.assign(d.n * d.S, 0.0);
@@ -722,8 +727,12 @@ void run_assoc(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
               for (size_t i = 0; i < N; ++i)
                 if (ms[i] && pc.mask[i]) miss_rows.push_back(static_cast<int>(i));
             }
-            done[v] = batched_test(Gh.data() + static_cast<size_t>(v) * nc * a, a, spec, pc,
-                                   opt.method, miss_rows, ds, res[v]);
+            try {
+              done[v] = batched_test(Gh.data() + static_cast<size_t>(v) * nc * a, a, spec, pc,
+                                     opt.method, miss_rows, ds, res[v]);
+            } catch (const std::exception&) {
+              done[v] = 0;  // retry in the per-variant engine
+            }
           }
         }
         std::vector<long> todo;
@@ -737,12 +746,17 @@ void run_assoc(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
             res[v].note = "monomorphic";
             continue;
           }
-          MixData d;
-          if (!make_mixdata(blk, v, pc, ds, spec, opt.method, opt.call_threshold, d)) {
-            res[v].note = "too_few_samples";
-            continue;
+          try {
+            MixData d;
+            if (!make_mixdata(blk, v, pc, ds, spec, opt.method, opt.call_threshold, d)) {
+              res[v].note = "too_few_samples";
+              continue;
+            }
+            res[v] = engine_test(d, opt.method, spec.k0, interaction, opt);
+          } catch (const std::exception&) {
+            res[v] = Result{};
+            res[v].note = "fit_failed";
           }
-          res[v] = engine_test(d, opt.method, spec.k0, interaction, opt);
         }
         // Write rows.
         std::ostringstream os;

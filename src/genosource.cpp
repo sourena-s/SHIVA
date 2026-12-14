@@ -68,17 +68,21 @@ size_t GenoSource::read_chunk(size_t max_var, ProbBlock& blk) {
   const size_t N = n_analysed_;
   if (blk.N != N || blk.info.size() < n) blk.reserve(N, std::max(max_var, n));
   blk.nvar = n;
+  OmpException oe;
 #pragma omp parallel for schedule(dynamic, 4)
   for (long v = 0; v < static_cast<long>(n); ++v) {
-    float* pr = blk.probs(v);
-    uint8_t* ms = blk.missing(v);
-    std::fill(ms, ms + N, 1);
-    decode(raws[v], pr, pr + N, pr + 2 * N, ms);
-    int nm = 0;
-    for (size_t i = 0; i < N; ++i) nm += ms[i];
-    blk.nmiss[v] = nm;
-    blk.info[v] = std::move(raws[v].info);
+    oe.run([&] {
+      float* pr = blk.probs(v);
+      uint8_t* ms = blk.missing(v);
+      std::fill(ms, ms + N, 1);
+      decode(raws[v], pr, pr + N, pr + 2 * N, ms);
+      int nm = 0;
+      for (size_t i = 0; i < N; ++i) nm += ms[i];
+      blk.nmiss[v] = nm;
+      blk.info[v] = std::move(raws[v].info);
+    });
   }
+  oe.rethrow();
   return n;
 }
 
