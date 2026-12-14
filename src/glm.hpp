@@ -21,8 +21,9 @@ struct NullFit {
 
 NullFit fit_linear_null(const Vec& y, const Mat& C, const std::vector<uint8_t>& mask,
                         const Vec* offset = nullptr);
+// `warn`: log a message when IRLS does not converge (switch off inside per-variant loops).
 NullFit fit_logistic_null(const Vec& y, const Mat& C, const std::vector<uint8_t>& mask,
-                          const Vec* offset = nullptr, int max_iter = 100);
+                          const Vec* offset = nullptr, int max_iter = 100, bool warn = true);
 
 // Firth-penalised logistic regression of y on Z (columns), with optional offset,
 // over rows in mask. Parameters listed in `fixed_zero` are held at 0.

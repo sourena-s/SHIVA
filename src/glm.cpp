@@ -53,7 +53,7 @@ NullFit fit_linear_null(const Vec& y, const Mat& C, const std::vector<uint8_t>& 
 }
 
 NullFit fit_logistic_null(const Vec& y, const Mat& C, const std::vector<uint8_t>& mask,
-                          const Vec* offset, int max_iter) {
+                          const Vec* offset, int max_iter, bool warn) {
   const size_t N = C.r, p = C.c;
   NullFit f;
   f.gamma.assign(p, 0.0);
@@ -103,7 +103,7 @@ NullFit fit_logistic_null(const Vec& y, const Mat& C, const std::vector<uint8_t>
     for (int h = 0; h < 30; ++h) {
       for (size_t j = 0; j < p; ++j) g2[j] = f.gamma[j] + t * step[j];
       ll_new = loglik(g2);
-      if (ll_new >= ll - 1e-10) break;
+      if (ll_new >= ll - 1e-12 * (1.0 + std::fabs(ll))) break;
       t *= 0.5;
     }
     f.gamma = g2;
@@ -130,7 +130,7 @@ NullFit fit_logistic_null(const Vec& y, const Mat& C, const std::vector<uint8_t>
   f.CtWC_chol = weighted_crossprod(C, f.w);
   if (!cholesky(f.CtWC_chol)) fail("logistic null model: singular information matrix");
   f.loglik = ll;
-  if (!f.converged) log_msg("Warning: logistic null model did not fully converge");
+  if (!f.converged && warn) log_msg("Warning: logistic null model did not fully converge");
   return f;
 }
 
@@ -205,13 +205,18 @@ FirthResult firth_logistic(const Vec& y, const Mat& Z, const std::vector<uint8_t
     bool improved = false;
     for (int h = 0; h < 25; ++h) {
       for (size_t a = 0; a < fr.size(); ++a) b2[fr[a]] = res.beta[fr[a]] + t * step[a];
-      if (eval(b2, nullptr, nullptr, pll_new) && pll_new >= pll - 1e-12) {
+      if (eval(b2, nullptr, nullptr, pll_new) &&
+          pll_new >= pll - 1e-12 * (1.0 + std::fabs(pll))) {
         improved = true;
         break;
       }
       t *= 0.5;
     }
-    if (!improved) break;
+    if (!improved) {
+      // No ascent direction left: this is the maximum if the proposed step was tiny.
+      if (smax < 1e-5) res.converged = true;
+      break;
+    }
     res.beta = b2;
     const double dl = pll_new - pll;
     if (!eval(res.beta, &grad, &If, pll)) return res;

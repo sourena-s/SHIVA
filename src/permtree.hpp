@@ -1,20 +1,27 @@
 #pragma once
-// Exchangeability blocks in the format of FSL PALM (-eb), including
+// Exchangeability blocks with the semantics of FSL PALM's -eb option, including
 // multi-level blocks (Winkler et al., NeuroImage 2015, "Multi-level block
-// permutation").
+// permutation"). The rules below follow PALM's own code (palm_takeargs.m,
+// palm_reindex.m, palm_tree.m, palm_permtree.m) and are tested against
+// permutation sets enumerated by PALM itself.
 //
-// The EB file has one row per observation and one or more integer columns.
-//  * One column: positive block indices = within-block permutation (observations
-//    shuffle freely inside their block, blocks stay put); negative indices =
-//    whole-block permutation (blocks of equal size are shuffled as units,
-//    the order inside each block is kept).
-//  * Several columns (leftmost = highest level): each distinct value at a level
-//    defines a node of a tree whose children are the distinct values of the next
-//    column within it; observations are the children of the last level. A
-//    negative node may shuffle its children with each other as whole units
-//    (they must have identical structure); a positive node may not, and only
-//    permutations inside its children are allowed. The level above the first
-//    column is an implicit positive root.
+// The file has one row per observation and one or more integer columns.
+//
+//  * One column: block indices. As in PALM, how they are used is set by flags:
+//      within (default)  observations shuffle inside their block only
+//      whole             equal-sized blocks shuffle as units, inner order kept
+//      within + whole    both
+//    which PALM expresses as the 3-column files [-1 +b i], [+1 -b i], [+1 +b i].
+//
+//  * Several columns, leftmost = highest level. Each distinct index at a level is
+//    a node whose sub-blocks are the distinct indices of the next column inside it.
+//      positive index: its sub-blocks are shuffled with each other as whole units
+//                      (they must have the same size, sign and structure);
+//      negative index: its sub-blocks stay in place (shuffling continues inside).
+//    The first column must hold a single value; it describes the top of the tree.
+//    The last column identifies the observations. If a last-column index covers
+//    several observations they are kept together in a fixed order (PALM's
+//    "fixleaves"), so give an explicit observation column to shuffle them.
 #include <cstdint>
 #include <random>
 #include <string>
@@ -22,10 +29,13 @@
 
 namespace pg {
 
+enum class EbMode { Within, Whole, Both };
+
 class PermTree {
  public:
-  // eb[row][level]; rows are observations 0..n-1.
-  static PermTree build(const std::vector<std::vector<long long>>& eb);
+  // eb[row][level]; rows are observations 0..n-1. `mode` applies to one-column input.
+  static PermTree build(const std::vector<std::vector<long long>>& eb,
+                        EbMode mode = EbMode::Within);
   // Free exchange of n observations (no blocks).
   static PermTree free(size_t n);
 
@@ -38,13 +48,17 @@ class PermTree {
 
  private:
   struct Node {
+    bool whole = false;  // children are shuffled with each other as whole units
     int sign = 1;
-    int leaf = -1;  // observation index for leaves
+    int leaf = -1;       // observation index for leaves
+    size_t size = 0;     // number of observations below
     std::vector<int> kids;
     std::string shape;
   };
-  int add_node(int sign, int leaf);
-  void finalize(int id);
+  int add_node(bool whole, int sign, int leaf);
+  void make(int parent, const std::vector<int>& idx, size_t level,
+            const std::vector<std::vector<long long>>& eb);
+  void finalize(int id, int depth);
   void gen(int id, std::mt19937_64& rng, std::vector<uint32_t>& out) const;
   double log10_count(int id) const;
   std::vector<Node> nodes_;
@@ -53,9 +67,12 @@ class PermTree {
   int levels_ = 0;
 };
 
-// Reads a PALM-style EB file (CSV or whitespace; no header) whose rows follow
-// `file_ids` order, or a file whose first column holds sample IDs (an optional
-// header line starting with a non-numeric second field is skipped).
+// Reads a block file (comma or whitespace separated).
+//  * Positional (PALM layout): integers only, one row per sample of the genotype
+//    file, in its sample order.
+//  * Keyed: the first column holds sample IDs. Used when the first field of the
+//    first line is not an integer, i.e. the IDs are non-numeric or the file starts
+//    with a header line such as "IID level1 level2".
 // Returns rows aligned to `ids` (the analysed samples).
 std::vector<std::vector<long long>> read_eb(const std::string& path,
                                             const std::vector<std::string>& file_ids,

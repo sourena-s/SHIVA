@@ -203,8 +203,11 @@ check("step2 null phenotype calibration", 0.85 < lam < 1.15, f"lambda_GC = {lam:
 # ---------------------------------------------------------------- gene-based tests
 run(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt,bt,null", *COV,
      "--step2", "--pred", f"{D}/r1_pred.list", "--anno-file", f"{D}/anno.txt", "--set-list", f"{D}/setlist.txt",
-     "--mask-def", f"{D}/masks.txt", "--aaf-bins", "0.005,0.01", "--vc-tests", "skat,skato,skato-acat,acatv,acato",
-     "--vc-maxAAF", "0.05", "--out", f"{D}/g"])
+     "--mask-def", f"{D}/masks.txt", "--aaf-bins", "0.005,0.01,1", "--vc-tests", "skat,skato,skato-acat,acatv,acato",
+     "--vc-maxAAF", "0.05", "--ultra-rare-mac", "0", "--bt-correction", "none", "--out", f"{D}/g"])
+# (--ultra-rare-mac 0 and --bt-correction none switch off the collapsing of ultra-rare variants and
+#  the binary-trait correction, so that this block checks the plain SKAT/burden algebra; both
+#  defaults are checked separately below and in check_calibration.py)
 anno = pd.read_csv(f"{D}/anno.txt", sep=" ", header=None, names=["v", "gene", "a"])
 sets = [l.split() for l in open(f"{D}/setlist.txt").read().strip().split("\n")]
 masks = {"M1": {"LoF"}, "M2": {"LoF", "missense"}, "M3": {"LoF", "missense", "synonymous"}}
@@ -359,6 +362,109 @@ check("SKAT-O vs fully simulated SKAT-O", wo < 5, f"{nso} genes, worst |ours - M
 calib = np.array(calib)
 ks = stats.kstest(calib, "uniform").pvalue
 check("gene tests calibrated on null phenotype", ks > 0.001, f"{len(calib)} p-values, KS p = {ks:.3f}, min p = {calib.min():.2e}")
+
+# ---------------------------------------------------------------- defaults: collapsed ultra-rare variants
+GENE_ARGS = ["--anno-file", f"{D}/anno.txt", "--set-list", f"{D}/setlist.txt", "--mask-def", f"{D}/masks.txt",
+             "--vc-tests", "skat,acatv", "--vc-maxAAF", "0.05"]
+run(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "null", *COV,
+     "--step2", "--pred", f"{D}/r1_pred.list", *GENE_ARGS, "--out", f"{D}/gc"])
+gres = pd.read_csv(f"{D}/gc_null.regenie", sep=" ")
+bins_default = sorted(set(x.split(".", 2)[2] for x in gres[gres.TEST == "ADD"].ID))
+check("default burden AAF bin is 1% only (as REGENIE)", bins_default == ["0.01"], f"bins: {bins_default}")
+wc = 0.0
+ncol = 0
+for name, chrom, pos, vl in sets[::2]:
+    r, W, s2, m = null_parts("null", chrom)
+    Hc = np.linalg.inv(C.T @ (C * W[:, None]))
+    vs = [v for v in vl.split(",")]
+    G = np.column_stack([dosage(EIDX[v]) for v in vs])
+    aaf = G.mean(0) / 2
+    keep = (aaf <= 0.05) & (aaf > 0)
+    G, aaf = G[:, keep], aaf[keep]
+    mac = 2 * N * np.minimum(aaf, 1 - aaf)
+    ur = mac <= 10
+    if ur.sum() > 1:
+        G = np.column_stack([G[:, ~ur], G[:, ur].max(1)])
+        ncol += 1
+    aaf = G.mean(0) / 2
+    Gt = G - C @ (Hc @ (C.T @ (W[:, None] * G)))
+    U = Gt.T @ r / np.sqrt(s2)
+    K = Gt.T @ (W[:, None] * Gt)
+    w = dbeta(np.minimum(aaf, 1 - aaf), 1, 25)
+    Us, Phi = w * U, w[:, None] * K * w[None, :]
+    p_mc, se = mc_sf(Us @ Us, np.clip(np.linalg.eigvalsh(Phi), 0, None))
+    ours = 10 ** (-gres[(gres.ID == f"{name}.M3") & (gres.TEST == "ADD-SKAT")].iloc[0].LOG10P)
+    if p_mc > 1e-3:
+        wc = max(wc, abs(ours - p_mc) / se)
+    # ACAT-V on the collapsed set: Cauchy combination of the single-variant tests
+    pj = stats.chi2.sf(U ** 2 / np.diag(K), 1)
+    wj = w ** 2 * np.minimum(aaf, 1 - aaf) * (1 - np.minimum(aaf, 1 - aaf))
+    T = np.sum(wj * np.tan((0.5 - pj) * np.pi)) / wj.sum()
+    pa = 0.5 - np.arctan(T) / np.pi
+    oa = 10 ** (-gres[(gres.ID == f"{name}.M3") & (gres.TEST == "ADD-ACATV")].iloc[0].LOG10P)
+    wc = max(wc, abs(oa - pa) / pa * 1e3)  # must agree to output precision
+check("ultra-rare variants collapsed for SKAT / ACAT-V (default)", wc < 4.5 and ncol > 3,
+      f"{ncol} genes with a collapsed pseudo-variant, worst deviation {wc:.2f}")
+
+# ---------------------------------------------------------------- chromosome labels
+# LOCO rows and set lists written as "chr1", "02", "3" must match genotype chromosomes "1", "2", "3"
+import shutil
+with open(f"{D}/r1_alt_pred.list", "w") as fo:
+    for i, nm in enumerate(["qt", "bt", "null"]):
+        lines = open(f"{D}/r1_{i + 1}.loco").read().split("\n")
+        relab = {"1": "chr1", "2": "02", "3": "3"}
+        out_lines = [lines[0]] + [" ".join([relab[l.split(" ", 1)[0]], l.split(" ", 1)[1]]) for l in lines[1:] if l.strip()]
+        open(f"{D}/r1_alt_{i + 1}.loco", "w").write("\n".join(out_lines) + "\n")
+        fo.write(f"{nm} {D}/r1_alt_{i + 1}.loco\n")
+with open(f"{D}/setlist_chr.txt", "w") as fo:
+    for name, chrom, pos, vl in sets:
+        fo.write(f"{name} chr{chrom} {pos} {vl}\n")
+run(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt,bt", *COV,
+     "--step2", "--pred", f"{D}/r1_alt_pred.list", "--out", f"{D}/r2_alt"])
+same = all(open(f"{D}/r2_alt_{t}.regenie").read() == open(f"{D}/r2_spa_{t}.regenie").read() for t in ["qt", "bt"])
+run(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "null", *COV,
+     "--step2", "--pred", f"{D}/r1_alt_pred.list", "--anno-file", f"{D}/anno.txt", "--set-list", f"{D}/setlist_chr.txt",
+     "--mask-def", f"{D}/masks.txt", "--vc-tests", "skat,acatv", "--vc-maxAAF", "0.05", "--out", f"{D}/gc_alt"])
+a = pd.read_csv(f"{D}/gc_alt_null.regenie", sep=" ")
+same_g = len(a) == len(gres) and np.allclose(a.LOG10P, gres.LOG10P)
+check("chromosome labels chr1 / 02 / 3 match 1 / 2 / 3 (LOCO files and set lists)", same and same_g,
+      f"single-variant identical: {same}; gene-based identical: {same_g} ({len(a)} rows)")
+
+# ---------------------------------------------------------------- REGENIE's own example output
+import os
+RX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "regenie_example")
+ref = pd.read_csv(f"{RX}/test_bin_out_firth_Y1.regenie", sep=" ")
+# The example BGEN labels its samples "FID_IID" (1_1, 2_2, ...), as plink2 writes them.
+rm = set(l.split()[1] for l in open(f"{RX}/fid_iid_to_remove.txt") if l.strip())
+kept = [str(i) for i in range(1, 501) if str(i) not in rm]
+with open(f"{D}/rx.loco", "w") as fo:   # one chromosome only -> LOCO predictions are zero
+    fo.write("FID_IID " + " ".join(f"{i}_{i}" for i in kept) + "\n1 " + " ".join(["0"] * len(kept)) + "\n")
+open(f"{D}/rx_pred.list", "w").write(f"Y1 {D}/rx.loco\n")
+r = subprocess.run([BIN, "--bgen", f"{RX}/example.bgen", "--pheno", f"{RX}/phenotype_bin.txt", "--pheno-name", "Y1", "--bt",
+                    "--covar", f"{RX}/covariates.txt", "--covar-name", "V1,V2,V3", "--remove", f"{RX}/fid_iid_to_remove.txt",
+                    "--step2", "--pred", f"{D}/rx_pred.list", "--bt-correction", "firth", "--pthresh", "0.01",
+                    "--min-mac", "1", "--ref-last", "--out", f"{D}/rx"], capture_output=True, text=True)
+if r.returncode != 0:
+    check("REGENIE example: run", False, r.stderr.strip().split("\n")[-1])
+else:
+    mine = pd.read_csv(f"{D}/rx_Y1.regenie", sep=" ")
+    dd = ref.merge(mine, on="ID", suffixes=("_r", "_m"))
+    meta = (len(dd) == len(ref) == len(mine)
+            and (dd.ALLELE0_r.astype(str) == dd.ALLELE0_m.astype(str)).all()
+            and (dd.ALLELE1_r.astype(str) == dd.ALLELE1_m.astype(str)).all()
+            and (dd.N_r == dd.N_m).all() and np.allclose(dd.A1FREQ_r, dd.A1FREQ_m, rtol=2e-6)
+            and np.allclose(dd.INFO_r, dd.INFO_m, rtol=2e-6))
+    check("REGENIE example: alleles, N, A1FREQ and INFO identical to REGENIE's output", meta, f"{len(dd)} variants")
+    unc = dd.EXTRA_m.isna()
+    rel = lambda a, b: float((np.abs(a - b) / np.abs(a)).max())
+    worst = max(rel(dd.BETA_r[unc], dd.BETA_m[unc]), rel(dd.SE_r[unc], dd.SE_m[unc]),
+                rel(dd.CHISQ_r[unc], dd.CHISQ_m[unc]), float(np.abs(dd.LOG10P_r - dd.LOG10P_m)[unc].max()))
+    check("REGENIE example: BETA/SE/CHISQ/LOG10P equal REGENIE's for uncorrected variants", worst < 2e-5 and unc.sum() > 900,
+          f"{int(unc.sum())} variants, worst rel diff {worst:.1e}")
+    cor = ~unc
+    dl = float(np.abs(dd.LOG10P_r - dd.LOG10P_m)[cor].max())
+    check("REGENIE example: exact Firth close to REGENIE's approximate Firth", dl < 0.15 and cor.sum() > 5,
+          f"{int(cor.sum())} variants, max |dLOG10P| = {dl:.3f}")
 
 # signal: the simulated causal gene must be found
 g = pd.read_csv(f"{D}/g_qt.regenie", sep=" ")

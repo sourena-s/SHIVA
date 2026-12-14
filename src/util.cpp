@@ -89,6 +89,19 @@ std::string to_lower(std::string s) {
   return s;
 }
 
+std::string norm_chr(const std::string& chr) {
+  std::string c = to_lower(trim(chr));
+  if (starts_with(c, "chr")) c = c.substr(3);
+  size_t z = 0;
+  while (z + 1 < c.size() && c[z] == '0') ++z;
+  c = c.substr(z);
+  if (c == "23" || c == "x") return "X";
+  if (c == "24" || c == "y") return "Y";
+  if (c == "25" || c == "xy" || c == "par" || c == "par1" || c == "par2") return "XY";
+  if (c == "26" || c == "m" || c == "mt") return "MT";
+  return c;
+}
+
 bool is_missing_token(const std::string& s) {
   if (s.empty() || s == "." ) return true;
   std::string l = to_lower(s);

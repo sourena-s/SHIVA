@@ -4,6 +4,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -22,6 +23,8 @@ namespace pg {
     cublasStatus_t s_ = (x);                                            \
     if (s_ != CUBLAS_STATUS_SUCCESS) fail("cuBLAS error " + std::to_string(int(s_))); \
   } while (0)
+
+static const size_t kMaxGridY = 32768;
 
 int cuda_device_count() {
   int n = 0;
@@ -131,10 +134,12 @@ class CudaBackend : public Backend {
     m = DMat{};
   }
   void upload(DMat& dst, const double* src) override {
+    if (dst.r == 0 || dst.c == 0) return;
     CUDA_OK(cudaMemcpy2D(dst.p, dst.ld * sizeof(double), src, dst.r * sizeof(double),
                          dst.r * sizeof(double), dst.c, cudaMemcpyHostToDevice));
   }
   void download(const DMat& src, double* dst) override {
+    if (src.r == 0 || src.c == 0) return;
     CUDA_OK(cudaMemcpy2D(dst, src.r * sizeof(double), src.p, src.ld * sizeof(double),
                          src.r * sizeof(double), src.c, cudaMemcpyDeviceToHost));
   }
@@ -182,24 +187,38 @@ class CudaBackend : public Backend {
     P.T = spec.tri();
     P.nc = spec.ncol();
     std::memcpy(P.enc, spec.enc, sizeof(P.enc));
+    // A grid dimension is limited to 65535 blocks, so launch in slices of variants.
     dim3 block(256);
-    dim3 grid(static_cast<unsigned>((N + 255) / 256), static_cast<unsigned>(nv));
-    moments_kernel<<<grid, block>>>(dprobs_, dmiss_, dfill, dE, N, nv, P, out.p, out.ld);
-    CUDA_OK(cudaGetLastError());
+    for (size_t s0 = 0; s0 < nv; s0 += kMaxGridY) {
+      const size_t ns = std::min(kMaxGridY, nv - s0);
+      dim3 grid(static_cast<unsigned>((N + 255) / 256), static_cast<unsigned>(ns));
+      moments_kernel<<<grid, block>>>(dprobs_ + s0 * 3 * N, dmiss_ + s0 * N,
+                                      dfill ? dfill + 3 * s0 : nullptr, dE, N, ns, P,
+                                      out.p + s0 * P.nc * out.ld, out.ld);
+      CUDA_OK(cudaGetLastError());
+    }
   }
   void row_scale(const DMat& src, const double* w, DMat& dst) override {
     if (dst.r != src.r || dst.c != src.c) fail("internal: row_scale shape mismatch");
     grow(reinterpret_cast<void**>(&dw_), cap_w_, src.r * sizeof(double));
     CUDA_OK(cudaMemcpy(dw_, w, src.r * sizeof(double), cudaMemcpyHostToDevice));
-    dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(src.c));
-    row_scale_kernel<<<grid, 256>>>(src.p, src.ld, dw_, dst.p, dst.ld, src.r, src.c);
-    CUDA_OK(cudaGetLastError());
+    for (size_t c0 = 0; c0 < src.c; c0 += kMaxGridY) {
+      const size_t ncol = std::min(kMaxGridY, src.c - c0);
+      dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(ncol));
+      row_scale_kernel<<<grid, 256>>>(src.p + c0 * src.ld, src.ld, dw_, dst.p + c0 * dst.ld, dst.ld,
+                                      src.r, ncol);
+      CUDA_OK(cudaGetLastError());
+    }
   }
   void square(const DMat& src, DMat& dst) override {
     if (dst.r != src.r || dst.c != src.c) fail("internal: square shape mismatch");
-    dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(src.c));
-    square_kernel<<<grid, 256>>>(src.p, src.ld, dst.p, dst.ld, src.r, src.c);
-    CUDA_OK(cudaGetLastError());
+    for (size_t c0 = 0; c0 < src.c; c0 += kMaxGridY) {
+      const size_t ncol = std::min(kMaxGridY, src.c - c0);
+      dim3 grid(static_cast<unsigned>((src.r + 255) / 256), static_cast<unsigned>(ncol));
+      square_kernel<<<grid, 256>>>(src.p + c0 * src.ld, src.ld, dst.p + c0 * dst.ld, dst.ld, src.r,
+                                   ncol);
+      CUDA_OK(cudaGetLastError());
+    }
   }
   void sync() override { CUDA_OK(cudaDeviceSynchronize()); }
 

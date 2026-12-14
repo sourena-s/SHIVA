@@ -20,14 +20,10 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
                    const std::map<std::string, LocoPred>& preds);
 
 const Vec& LocoPred::get(const std::string& chr) const {
-  auto it = by_chr.find(chr);
-  if (it == by_chr.end()) {
-    // Accept "chr1" vs "1" mismatches.
-    std::string alt = starts_with(chr, "chr") ? chr.substr(3) : "chr" + chr;
-    it = by_chr.find(alt);
-    if (it == by_chr.end())
-      fail("no LOCO prediction for chromosome " + chr + " (was it included in step 1?)");
-  }
+  // Keys are canonical labels, so "chr1", "01" and "1" all find the same row.
+  const auto it = by_chr.find(norm_chr(chr));
+  if (it == by_chr.end())
+    fail("no LOCO prediction for chromosome " + chr + " (was it included in step 1?)");
   return it->second;
 }
 
@@ -66,7 +62,7 @@ std::map<std::string, LocoPred> read_pred_list(const std::string& path, const Da
       Vec pred(ds.N, 0.0);
       for (size_t c = 1; c < v.size() && c < hdr.size(); ++c)
         if (col2sample[c] >= 0) parse_double(v[c], pred[col2sample[c]]);
-      lp.by_chr[v[0]] = std::move(pred);
+      lp.by_chr[norm_chr(v[0])] = std::move(pred);
     }
     out[f[0]] = std::move(lp);
   }
@@ -116,8 +112,10 @@ Step2Null make_step2_null(const Dataset& ds, size_t j, const Vec& loco, Backend&
 namespace {
 
 // Two-sided saddlepoint p-value for the logistic score S = sum g_i (y_i - mu_i).
-double spa_pvalue(const Vec& g, const Vec& mu, const std::vector<uint8_t>& mask, double S,
-                  double var, double& log10p) {
+// Returns false (and sets nothing) when the saddlepoint equation has no usable
+// root, e.g. when the observed score is the most extreme one possible.
+bool spa_pvalue(const Vec& g, const Vec& mu, const std::vector<uint8_t>& mask, double S,
+                double& pval, double& log10p) {
   std::vector<double> gg, eta, mm;
   for (size_t i = 0; i < g.size(); ++i) {
     if (!mask[i] || g[i] == 0.0) continue;
@@ -175,15 +173,13 @@ double spa_pvalue(const Vec& g, const Vec& mu, const std::vector<uint8_t>& mask,
   const double aq = std::fabs(S);
   bool ok1 = false, ok2 = false;
   const double l1 = log_tail(aq, ok1), l2 = log_tail(-aq, ok2);
-  if (!ok1 || !ok2) {
-    const double chi2 = S * S / var;
-    log10p = chi2_log10_sf(chi2, 1);
-    return chi2_sf(chi2, 1);
-  }
+  if (!ok1 || !ok2) return false;
   const double mx = std::max(l1, l2);
   const double lp = mx + std::log(std::exp(l1 - mx) + std::exp(l2 - mx));
+  if (!std::isfinite(lp)) return false;
   log10p = std::min(0.0, lp / std::log(10.0));
-  return std::min(1.0, std::exp(lp));
+  pval = std::min(1.0, std::exp(lp));
+  return true;
 }
 
 }  // namespace
@@ -212,6 +208,7 @@ Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double
   if (p0 >= opt.pthresh || opt.bt_correction == BtCorrection::None || !x_dense) return st;
 
   const size_t N = ds.N, p = ds.C.c;
+  bool spa_failed = false;
   if (opt.bt_correction == BtCorrection::SPA) {
     // Covariate-adjusted genotype g = x - C (C'VC)^-1 C'V x.
     Vec cvx(p, 0.0);
@@ -226,15 +223,15 @@ Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double
       for (size_t c = 0; c < p; ++c) s -= ds.C(i, c) * cvx[c];
       g[i] = s;
     }
-    double l10 = 0;
-    const double pv = spa_pvalue(g, nul.mu, nul.mask, U, Var, l10);
-    st.log10p = -l10;
-    if (pv > 0 && pv < 1) {
-      st.chi2 = chi2_isf(pv, 1);
-      st.se = std::fabs(st.beta) / std::sqrt(st.chi2);
+    double pv = 1.0, l10 = 0.0;
+    if (spa_pvalue(g, nul.mu, nul.mask, U, pv, l10)) {
+      st.log10p = -l10;
+      st.chi2 = chi2_isf_logp(l10 * std::log(10.0), 1);
+      if (st.chi2 > 0) st.se = std::fabs(st.beta) / std::sqrt(st.chi2);
+      st.note = "SPA";
+      return st;
     }
-    st.note = "SPA";
-    return st;
+    spa_failed = true;  // fall through to the Firth test, which always has a solution
   }
   // Firth: penalised LRT for the genotype term, LOCO offset, covariates re-estimated.
   Mat Z(N, p + 1);
@@ -243,7 +240,9 @@ Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double
   FirthResult f0 = firth_logistic(nul.y, Z, nul.mask, &nul.offset, {static_cast<int>(p)});
   FirthResult f1 = firth_logistic(nul.y, Z, nul.mask, &nul.offset, {}, &f0.beta);
   if (!f0.converged || !f1.converged) {
-    st.note = "FIRTH_FAIL";
+    // No corrected result: do not report the uncorrected one as if it were.
+    st.beta = st.se = st.chi2 = st.log10p = std::numeric_limits<double>::quiet_NaN();
+    st.note = spa_failed ? "SPA_FAIL" : "FIRTH_FAIL";
     return st;
   }
   const double lrt = std::max(0.0, 2.0 * (f1.pen_loglik - f0.pen_loglik));
@@ -251,7 +250,7 @@ Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double
   st.chi2 = lrt;
   st.log10p = -chi2_log10_sf(lrt, 1);
   st.se = lrt > 0 ? std::fabs(st.beta) / std::sqrt(lrt) : std::numeric_limits<double>::quiet_NaN();
-  st.note = "FIRTH";
+  st.note = spa_failed ? "FIRTH(SPA_FAIL)" : "FIRTH";
   return st;
 }
 

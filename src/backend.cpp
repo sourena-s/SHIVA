@@ -96,9 +96,11 @@ class CpuBackend : public Backend {
     m = DMat{};
   }
   void upload(DMat& dst, const double* src) override {
+    if (dst.r == 0) return;
     for (size_t j = 0; j < dst.c; ++j) std::memcpy(dst.p + j * dst.ld, src + j * dst.r, dst.r * sizeof(double));
   }
   void download(const DMat& src, double* dst) override {
+    if (src.r == 0) return;
     for (size_t j = 0; j < src.c; ++j) std::memcpy(dst + j * src.r, src.p + j * src.ld, src.r * sizeof(double));
   }
   void gemm(bool ta, bool tb, double alpha, const DMat& A, const DMat& B, double beta,

@@ -16,6 +16,8 @@ double chi2_log10_sf(double x, double df);  // log10 p, accurate in far tail
 double chi2_pdf(double x, double df);
 // Upper quantile: x such that P(chi2_df > x) = p.
 double chi2_isf(double p, double df);
+// The same from the natural log of p (works for p below the smallest double).
+double chi2_isf_logp(double logp, double df);
 
 double beta_pdf(double x, double a, double b);
 

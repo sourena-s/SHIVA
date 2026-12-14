@@ -98,9 +98,12 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
       masks.push_back(std::move(m));
     }
   }
+  // AAF upper bounds for the burden masks. Default: a single 1% cut-off, as in REGENIE.
+  // Give 1 as a bin to build a mask from all annotated variants.
   std::vector<double> bins = opt.aaf_bins;
+  if (bins.empty()) bins.push_back(0.01);
   std::sort(bins.begin(), bins.end());
-  if (bins.empty() || bins.back() < 1.0) bins.push_back(1.0);
+  bins.erase(std::unique(bins.begin(), bins.end()), bins.end());
   log_msg("Gene-based: %zu sets, %zu masks, %zu AAF bins", sets.size(), masks.size(), bins.size());
 
   std::vector<std::unique_ptr<TsvWriter>> outs(q);
@@ -111,14 +114,16 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
     log_msg("Writing %s", path.c_str());
   }
 
+  // Sets are matched to the genotype file by canonical chromosome label
+  // ("chr1", "01" and "1" are the same chromosome).
   std::map<std::string, std::vector<size_t>> sets_by_chr;
-  for (size_t s = 0; s < sets.size(); ++s) sets_by_chr[sets[s].chrom].push_back(s);
+  for (size_t s = 0; s < sets.size(); ++s) sets_by_chr[norm_chr(sets[s].chrom)].push_back(s);
 
   std::unordered_map<std::string, SparseVar> store;  // loaded variants for the current chromosome
-  std::vector<bool> chr_done;
+  std::vector<uint8_t> set_seen(sets.size(), 0), set_tested(sets.size(), 0);
 
   auto process_chr = [&](const std::string& chr) {
-    auto it = sets_by_chr.find(chr);
+    auto it = sets_by_chr.find(norm_chr(chr));
     if (it == sets_by_chr.end()) {
       store.clear();
       return;
@@ -135,6 +140,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
     for (long si = 0; si < static_cast<long>(chr_sets.size()); ++si) try {
       const size_t s = chr_sets[si];
       const GeneSet& gs = sets[s];
+      set_seen[s] = 1;
       std::vector<const SparseVar*> vars;
       std::vector<std::string> annos;
       for (const auto& vid : gs.vars) {
@@ -150,6 +156,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
         for (size_t t = 0; t < vars.size(); ++t)
           if (mk.annos.count(annos[t])) mv.push_back(vars[t]);
         if (mv.empty()) continue;
+        set_tested[s] = 1;
         std::vector<std::ostringstream> rows(q);
         // ---- burden masks per AAF bin
         for (double bin : bins) {
@@ -190,9 +197,35 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
         }
         // ---- variance-component tests on variants with AAF <= vc_max_aaf
         if (!opt.vc_tests.empty()) {
-          std::vector<const SparseVar*> vv;
+          // As in REGENIE (--vc-MACthr) and SAIGE-GENE+, ultra-rare variants
+          // (MAC <= --ultra-rare-mac, default 10) enter the SKAT/ACAT tests as one
+          // collapsed pseudo-variant (largest dosage per sample): their individual
+          // score statistics are too discrete for the tests' approximations.
+          std::vector<const SparseVar*> vv, ur;
           for (auto* v : mv)
-            if (v->aaf <= opt.vc_max_aaf && v->mac > 0) vv.push_back(v);
+            if (v->aaf <= opt.vc_max_aaf && v->mac > 0)
+              (v->mac <= opt.ultra_rare_mac ? ur : vv).push_back(v);
+          SparseVar collapsed;
+          if (ur.size() == 1) {
+            vv.push_back(ur[0]);
+          } else if (ur.size() > 1) {
+            std::map<uint32_t, float> mx;
+            for (auto* v : ur)
+              for (size_t t = 0; t < v->idx.size(); ++t) {
+                float& d = mx[v->idx[t]];
+                d = std::max(d, v->val[t]);
+              }
+            double tot = 0;
+            for (const auto& [i, d] : mx) {
+              collapsed.idx.push_back(i);
+              collapsed.val.push_back(d);
+              tot += d;
+            }
+            collapsed.aaf = tot / (2.0 * N);
+            collapsed.maf = std::min(collapsed.aaf, 1.0 - collapsed.aaf);
+            collapsed.mac = 2.0 * N * collapsed.maf;
+            vv.push_back(&collapsed);
+          }
           const size_t m = vv.size();
           if (m == 0) {
             for (size_t j = 0; j < q; ++j) set_rows[si][j] += rows[j].str();
@@ -204,11 +237,8 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
             for (size_t t = 0; t < vv[c]->idx.size(); ++t)
               trip.emplace_back(vv[c]->idx[t], static_cast<uint32_t>(c), vv[c]->val[t]);
           std::sort(trip.begin(), trip.end());
-          std::vector<double> maf(m), mac(m);
-          for (size_t c = 0; c < m; ++c) {
-            maf[c] = vv[c]->maf;
-            mac[c] = vv[c]->mac;
-          }
+          std::vector<double> maf(m);
+          for (size_t c = 0; c < m; ++c) maf[c] = vv[c]->maf;
           const std::string id = gs.name + "." + mk.name;
           for (size_t j = 0; j < q; ++j) {
             const Step2Null& nul = nulls[j];
@@ -246,14 +276,66 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
             const double sd = std::sqrt(nul.sigma2);
             Vec Uz(m);
             for (size_t c = 0; c < m; ++c) Uz[c] = U[c] / sd;  // QT: U/sigma; BT: sigma = 1
+
+            // Binary traits: the normal approximation of the score statistics fails for
+            // rare variants with unbalanced case/control counts, which inflates SKAT and
+            // ACAT-V. As in SAIGE-GENE+ / REGENIE, the score variances are replaced by
+            // the ones implied by the SPA- or Firth-corrected single-variant tests
+            // (keeping the correlations), and the kernel is further scaled so that its
+            // burden test is no more significant than the corrected burden test.
+            const bool bt_fix = nul.bt && opt.bt_correction != BtCorrection::None;
+            auto dense = [&](const Vec& w) {
+              Vec x(N, 0.0);
+              for (size_t c = 0; c < m; ++c)
+                if (w[c] != 0.0)
+                  for (size_t t = 0; t < vv[c]->idx.size(); ++t) x[vv[c]->idx[t]] += w[c] * vv[c]->val[t];
+              return x;
+            };
+            // Corrected chi-square of the linear combination w'G (0 if no correction applies).
+            auto corrected_chi2 = [&](const Vec& w) {
+              double Uw = 0, Vw = 0;
+              for (size_t c1 = 0; c1 < m; ++c1) {
+                Uw += w[c1] * U[c1];
+                for (size_t c2 = 0; c2 < m; ++c2) Vw += w[c1] * K(c1, c2) * w[c2];
+              }
+              if (!(Vw > 0) || chi2_sf(Uw * Uw / Vw, 1) >= opt.pthresh) return 0.0;
+              const Vec x = dense(w);
+              const Step2Stat st = step2_finish(ds, nul, Uw, Vw, &x, opt);
+              return (std::isfinite(st.chi2) && st.chi2 > 0) ? st.chi2 : 0.0;
+            };
+            Mat Kc = K;
+            if (bt_fix) {
+              Vec dsc(m, 1.0), w(m, 0.0);
+              for (size_t c = 0; c < m; ++c) {
+                if (!(K(c, c) > 0)) continue;
+                w[c] = 1.0;
+                const double cc = corrected_chi2(w);
+                w[c] = 0.0;
+                if (cc > 0) dsc[c] = std::sqrt(U[c] * U[c] / K(c, c) / cc);
+              }
+              for (size_t c1 = 0; c1 < m; ++c1)
+                for (size_t c2 = 0; c2 < m; ++c2) Kc(c1, c2) = dsc[c1] * K(c1, c2) * dsc[c2];
+            }
             auto weighted = [&](double wa, double wb, Vec& Us, Mat& Phi) {
               Vec w(m);
               for (size_t c = 0; c < m; ++c) w[c] = beta_pdf(maf[c], wa, wb);
               Us.assign(m, 0.0);
               Phi.resize(m, m);
+              double tot = 0, ub = 0;
               for (size_t c1 = 0; c1 < m; ++c1) {
                 Us[c1] = w[c1] * Uz[c1];
-                for (size_t c2 = 0; c2 < m; ++c2) Phi(c1, c2) = w[c1] * K(c1, c2) * w[c2];
+                ub += Us[c1];
+                for (size_t c2 = 0; c2 < m; ++c2) {
+                  Phi(c1, c2) = w[c1] * Kc(c1, c2) * w[c2];
+                  tot += Phi(c1, c2);
+                }
+              }
+              if (bt_fix && tot > 0) {
+                const double cc = corrected_chi2(w);
+                if (cc > 0 && ub * ub / cc > tot) {
+                  const double r = ub * ub / cc / tot;
+                  for (auto& x : Phi.v) x *= r;
+                }
               }
             };
             Vec Us, Us11;
@@ -279,12 +361,12 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
               if (has("skato")) emit("ADD-SKATO", so.p_skato);
               if (has("skato-acat")) emit("ADD-SKATO-ACAT", acat(so.p_rho));
             }
-            double p_acatv = acatv(Uz, K, maf, mac, opt.vc_beta_a, opt.vc_beta_b, opt.ultra_rare_mac);
+            double p_acatv = acatv(Uz, Kc, maf, opt.vc_beta_a, opt.vc_beta_b);
             if (has("acatv")) emit("ADD-ACATV", p_acatv);
             if (has("acato")) {
               const double p_b = burden_pvalue(Us, Phi), p_b11 = burden_pvalue(Us11, Phi11);
               const double p_s11 = skat_pvalue(Us11, Phi11);
-              const double p_a11 = acatv(Uz, K, maf, mac, 1.0, 1.0, opt.ultra_rare_mac);
+              const double p_a11 = acatv(Uz, Kc, maf, 1.0, 1.0);
               emit("ADD-ACATO", acat({p_b, p_b11, p_skat, p_s11, p_acatv, p_a11}));
             }
           }
@@ -343,7 +425,27 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
     }
   }
   if (!cur_chr.empty()) process_chr(cur_chr);
-  log_msg("Gene-based tests done (%zu annotated variants loaded)", loaded);
+  size_t n_unseen = 0, n_empty = 0;
+  std::set<std::string> unseen_chr;
+  for (size_t s = 0; s < sets.size(); ++s) {
+    if (!set_seen[s]) {
+      ++n_unseen;
+      unseen_chr.insert(sets[s].chrom);
+    } else if (!set_tested[s]) {
+      ++n_empty;
+    }
+  }
+  if (n_unseen) {
+    std::string lab;
+    for (const auto& c : unseen_chr) lab += (lab.empty() ? "" : ",") + c;
+    log_msg("Warning: %zu set(s) were not tested because their chromosome (%s) is not in the "
+            "genotype file", n_unseen, lab.c_str());
+  }
+  if (n_empty)
+    log_msg("Warning: %zu set(s) had no variant that is in the genotype file, annotated for the set "
+            "and included in a mask", n_empty);
+  log_msg("Gene-based tests done (%zu sets, %zu annotated variants loaded)",
+          sets.size() - n_unseen - n_empty, loaded);
 }
 
 }  // namespace pg

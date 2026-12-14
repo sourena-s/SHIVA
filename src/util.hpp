@@ -25,6 +25,9 @@ std::string trim(const std::string& s);
 bool starts_with(const std::string& s, const std::string& p);
 bool ends_with(const std::string& s, const std::string& p);
 std::string to_lower(std::string s);
+// Canonical chromosome label: strips a "chr" prefix and leading zeros, and maps
+// 23/24/25/26 and x/y/xy/m/mt to X/Y/XY/MT, so that "chr1", "01" and "1" match.
+std::string norm_chr(const std::string& chr);
 bool parse_double(const std::string& s, double& out);
 bool is_missing_token(const std::string& s);  // NA, nan, ., empty
 

@@ -66,6 +66,9 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
   const size_t N = ds.N, p = ds.C.c, q = ds.pheno_names.size();
   const int K = opt.cv_folds, R = static_cast<int>(opt.h2_grid.size());
   if (K < 2) fail("--cv must be at least 2");
+  if (static_cast<size_t>(K) * 2 > N)
+    fail("--cv " + std::to_string(K) + " leaves fewer than two samples per fold (" +
+         std::to_string(N) + " samples)");
   const Folds F = make_folds(N, K, opt.seed);
   const auto extract = read_extract(opt.extract_file);
 
@@ -114,6 +117,10 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
     while (geno.read_chunk(4096, tmp) > 0) M += tmp.nvar;
     geno.rewind();
   }
+  // The level-0 shrinkage is M (1 - h2) / h2 with M the number of variants used,
+  // so do not count variants that --extract leaves out.
+  if (!extract.empty()) M = std::min(M, extract.size());
+  log_msg("Step 1: ridge shrinkage based on M = %zu variants", M);
   std::vector<double> lam0(R);
   for (int r = 0; r < R; ++r) lam0[r] = M * (1.0 - opt.h2_grid[r]) / opt.h2_grid[r];
 

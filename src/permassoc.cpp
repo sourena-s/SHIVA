@@ -84,6 +84,11 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
 
   std::vector<std::vector<long long>> eb;
   if (!opt.eb_file.empty()) eb = read_eb(opt.eb_file, geno.sample_iids(), ds.iid);
+  const EbMode eb_mode = (opt.eb_within && opt.eb_whole) ? EbMode::Both
+                         : opt.eb_whole ? EbMode::Whole : EbMode::Within;
+  if (!eb.empty() && eb[0].size() > 1 && (opt.eb_within || opt.eb_whole))
+    log_msg("Note: --within/--whole are ignored because the multi-column block file already "
+            "defines how blocks are shuffled (as in PALM)");
 
   std::vector<PermPheno> pps(q);
   for (size_t j = 0; j < q; ++j) {
@@ -106,14 +111,21 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
       std::vector<std::vector<long long>> sub;
       sub.reserve(pp.n);
       for (size_t i : pp.rows) sub.push_back(eb[i]);
-      pp.tree = PermTree::build(sub);
+      pp.tree = PermTree::build(sub, eb_mode);
     } else {
       pp.tree = PermTree::free(pp.n);
     }
     log_msg("Phenotype %s: exchangeability tree with %s", ds.pheno_names[j].c_str(),
             pp.tree.describe().c_str());
+    if (pp.tree.log10_count() < 1e-9)
+      fail("the exchangeability blocks allow no permutation other than the identity for phenotype " +
+           ds.pheno_names[j] + ". In a multi-column file the last column must identify the "
+           "observations and the column before it must be positive for them to be shuffled "
+           "(e.g. \"-1 1 1 / -1 1 2 / -1 2 1 ...\" for within-block shuffling), as in PALM");
     if (pp.tree.log10_count() < std::log10(static_cast<double>(opt.perm_max)))
-      log_msg("Warning: fewer distinct permutations than --perm-max; permutations will repeat");
+      log_msg("Warning: only %.0f distinct permutations exist, fewer than --perm-max; permutations "
+              "are drawn at random and will repeat (the smallest attainable p-value is limited)",
+              std::pow(10.0, pp.tree.log10_count()));
     Mat Lh(N, 1 + p), Ch(N, p);
     for (size_t i = 0; i < N; ++i) {
       const double m = pp.mask[i];
@@ -165,7 +177,17 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
   int max_nc = 0;
   for (auto m : opt.models) max_nc = std::max(max_nc, model_spec(m).ncol());
   const size_t chunk = auto_chunk(N, max_nc, opt.chunk);
-  const long B = opt.perm_batch;
+  // Permuted residuals are held as N x B (x2 for the score method) doubles on the
+  // host and on the device; cap the batch so that this stays near 1 GB.
+  long B = opt.perm_batch;
+  {
+    const double per_perm = 8.0 * static_cast<double>(N) * (score ? 2 : 1);
+    const long cap = std::max<long>(16, static_cast<long>(1.0e9 / per_perm));
+    if (B > cap) {
+      log_msg("Note: --perm-batch reduced from %ld to %ld to bound memory at this sample size", B, cap);
+      B = cap;
+    }
+  }
   const int rows_perm = score ? 2 * static_cast<int>(B) : static_cast<int>(B);
   DBuf M(&be, N, chunk * max_nc);
   DBuf Gd(&be, std::max<size_t>(rows_perm, 1 + p), chunk * max_nc);
@@ -295,9 +317,16 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
                   act.end());
 
         // ---- adaptive permutation batches
+        // `built` lists the variants whose moment columns are currently in M. The
+        // matrix is rebuilt (compacted) only when at least half of them have finished,
+        // so genotypes are not shipped to the device again for every batch.
+        std::vector<size_t> built;
+        for (size_t v = 0; v < nv; ++v)
+          if (keep[v]) built.push_back(v);
         std::vector<uint32_t> perm;
         Mat PR(N, B);
         for (long batch = 0; !act.empty() && batch * B < opt.perm_max; ++batch) {
+          const long Bcur = std::min<long>(B, opt.perm_max - batch * B);
           auto rng = batch_rng(j, batch);
           std::fill(PR.v.begin(), PR.v.end(), 0.0);
           for (long b = 0; b < B; ++b) {
@@ -321,22 +350,29 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
             DMat R2 = dsub(Rd.m(), 0, N, B, B);
             be.square(Rv, R2);
           }
-          ProbBlock sb = subset_block(blk, act, fill, fill_sub);
-          spec.fill = &fill_sub;
-          const size_t na = act.size();
-          DMat Mv = dsub(M.m(), 0, N, 0, na * nc);
-          be.build_moments(sb, 0, na, spec, Mv);
-          DMat Gp = dsub(Gd.m(), 0, rows_perm, 0, na * nc);
+          if (act.size() * 2 <= built.size()) {
+            ProbBlock sb = subset_block(blk, act, fill, fill_sub);
+            spec.fill = &fill_sub;
+            DMat Mb = dsub(M.m(), 0, N, 0, act.size() * nc);
+            be.build_moments(sb, 0, act.size(), spec, Mb);
+            built = act;
+          }
+          const size_t nb = built.size();
+          DMat Mv = dsub(M.m(), 0, N, 0, nb * nc);
+          DMat Gp = dsub(Gd.m(), 0, rows_perm, 0, nb * nc);
           be.gemm(true, false, 1.0, Rd.m(), Mv, 0.0, Gp);
           be.download(Gp, Gh.data());
           const int R = rows_perm;
-#pragma omp parallel for schedule(static)
-          for (long t = 0; t < static_cast<long>(na); ++t) {
-            VarStatic& s = vs[act[t]];
+          size_t nactive = 0;
+#pragma omp parallel for schedule(static) reduction(+ : nactive)
+          for (long t = 0; t < static_cast<long>(nb); ++t) {
+            VarStatic& s = vs[built[t]];
+            if (!s.ok || s.done) continue;
+            ++nactive;
             const double* G = Gh.data() + static_cast<size_t>(t) * nc * R;
             const double tol = s.tobs * (1.0 - 1e-10);
-            long hits = 0;
-            for (long b = 0; b < B; ++b) {
+            long used = Bcur;
+            for (long b = 0; b < Bcur; ++b) {
               double U[4], Q[16];
               for (int a = 0; a < k; ++a) {
                 U[a] = G[b + static_cast<size_t>(a) * R];
@@ -346,13 +382,17 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
                                    G[B + b + static_cast<size_t>(k + T + tri(a, c)) * R];
               }
               const double tb = stat(s, U, Q, rrb[b]);
-              if (tb >= tol) ++hits;
+              // A permuted statistic that cannot be computed counts against the variant.
+              if (!(tb < tol) && ++s.hits >= opt.perm_hits) {
+                // Besag & Clifford: stop at the permutation that brings the h-th exceedance.
+                s.done = true;
+                used = b + 1;
+                break;
+              }
             }
-            s.hits += hits;
-            s.nperm += B;
-            if (s.hits >= opt.perm_hits) s.done = true;
+            s.nperm += used;
           }
-          total_perm += static_cast<size_t>(B) * na;
+          total_perm += static_cast<size_t>(Bcur) * nactive;
           act.erase(std::remove_if(act.begin(), act.end(), [&](size_t v) { return vs[v].done; }),
                     act.end());
         }

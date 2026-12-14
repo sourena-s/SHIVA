@@ -38,6 +38,8 @@ namespace {
 struct Table {
   std::vector<std::string> cols;
   std::unordered_map<std::string, std::vector<std::string>> rows;
+  // "FID_IID" -> (FID, IID), for genotype files that label samples that way
+  std::unordered_map<std::string, std::pair<std::string, std::string>> fid_iid;
 };
 
 Table read_plink_table(const std::string& path) {
@@ -64,6 +66,8 @@ Table read_plink_table(const std::string& path) {
     std::vector<std::string> vals(f.begin() + iid_col + 1, f.end());
     if (!t.rows.emplace(f[iid_col], std::move(vals)).second)
       fail(path + ": duplicate IID " + f[iid_col]);
+    const std::string& fid = iid_col == 1 ? f[0] : f[iid_col];
+    t.fid_iid.emplace(fid + "_" + f[iid_col], std::make_pair(fid, f[iid_col]));
   }
   return t;
 }
@@ -117,6 +121,31 @@ void drop_collinear(Mat& C, std::vector<std::string>& names, const std::vector<u
 
 Dataset build_dataset(const Options& opt, GenoSource& geno) {
   Dataset d;
+  // plink2 and REGENIE label the samples inside a BGEN file as "FID_IID". If no
+  // genotype sample ID is an IID of the phenotype file but they match its FID_IID
+  // pairs, use those pairs as the sample IDs from here on.
+  if (!opt.pheno_file.empty()) {
+    const Table t = read_plink_table(opt.pheno_file);
+    const auto& raw = geno.sample_iids();
+    size_t direct = 0, paired = 0;
+    for (const auto& id : raw) {
+      direct += t.rows.count(id);
+      paired += t.fid_iid.count(id);
+    }
+    if (direct == 0 && paired > 0) {
+      std::vector<std::string> nf = geno.sample_fids(), ni = geno.sample_iids();
+      for (size_t i = 0; i < raw.size(); ++i) {
+        const auto it = t.fid_iid.find(raw[i]);
+        if (it != t.fid_iid.end()) {
+          nf[i] = it->second.first;
+          ni[i] = it->second.second;
+        }
+      }
+      geno.rename_samples(std::move(nf), std::move(ni));
+      log_msg("Note: genotype sample IDs are in FID_IID form; matched %zu of them to %s", paired,
+              opt.pheno_file.c_str());
+    }
+  }
   const auto& giid = geno.sample_iids();
   const auto& gfid = geno.sample_fids();
   const size_t NF = giid.size();
@@ -173,6 +202,11 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
     }
   }
   if (want_sex_inter) {
+    bool any_sex = false;
+    for (int x : fsex) any_sex = any_sex || x != 0;
+    if (!any_sex)
+      fail("--interaction sex needs a sex column in the .sample file (or a covariate named in "
+           "--covar-name)");
     cnames.push_back("sex");
     std::vector<std::string> col(NF, "NA");
     for (size_t i = 0; i < NF; ++i)
@@ -202,13 +236,15 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
     if (!keep.empty() && !keep.count(giid[i])) continue;
     if (remove.count(giid[i])) continue;
     bool ok = true;
+    // Covariates: only NA / nan / empty are missing. (-9 is a legitimate covariate
+    // value, e.g. for a centred variable, and is not treated as missing.)
     for (size_t k = 0; k < nc && ok; ++k)
-      if (is_missing_token(craw[k][i]) || (!categorical[k] && craw[k][i] == "-9")) ok = false;
+      if (is_missing_token(craw[k][i])) ok = false;
     if (!ok) continue;
     bool any_pheno = false;
     for (size_t j = 0; j < praw.size(); ++j) {
       double x;
-      if (parse_double(praw[j][i], x) && x != -9) any_pheno = true;
+      if (parse_double(praw[j][i], x) && std::isfinite(x) && x != -9) any_pheno = true;
     }
     if (!any_pheno) continue;
     d.geno_map[i] = static_cast<int>(d.N++);
@@ -216,7 +252,9 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
     d.fid.push_back(gfid[i]);
     d.sex.push_back(fsex[i]);
   }
-  if (d.N == 0) fail("no samples left after matching phenotypes/covariates to genotypes");
+  if (d.N == 0)
+    fail("no samples left after matching phenotypes/covariates to genotypes (first genotype "
+         "sample ID: '" + (NF ? giid[0] : std::string()) + "'; phenotype files are matched on IID)");
 
   // ---- phenotypes
   const size_t q = praw.size();
@@ -225,14 +263,18 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
   d.is_bt.assign(q, false);
   for (size_t j = 0; j < q; ++j) {
     std::set<double> levels;
+    size_t n_minus9 = 0;
     for (size_t i = 0; i < NF; ++i) {
       const int a = d.geno_map[i];
       if (a < 0) continue;
       double x;
-      if (parse_double(praw[j][i], x) && x != -9) {
-        d.Y(a, j) = x;
-        levels.insert(x);
+      if (!parse_double(praw[j][i], x) || !std::isfinite(x)) continue;
+      if (x == -9) {
+        ++n_minus9;  // PLINK's missing-phenotype code
+        continue;
       }
+      d.Y(a, j) = x;
+      levels.insert(x);
     }
     bool bin_coded = !levels.empty() && levels.size() <= 3;
     for (double l : levels)
@@ -258,11 +300,24 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
         ++n;
         if (d.Y(i, j) == 1) ++ncase;
       }
-    if (bt)
+    if (n == 0)
+      fail("phenotype " + d.pheno_names[j] + " has no non-missing value among the analysed samples");
+    if (bt) {
       log_msg("Phenotype %s: binary, %zu cases, %zu controls", d.pheno_names[j].c_str(), ncase,
               n - ncase);
-    else
+      if (ncase == 0 || ncase == n)
+        fail("binary phenotype " + d.pheno_names[j] + " has no " + (ncase == 0 ? "cases" : "controls") +
+             " among the analysed samples");
+    } else {
       log_msg("Phenotype %s: quantitative, %zu non-missing", d.pheno_names[j].c_str(), n);
+      if (bin_coded && levels.size() == 3)
+        log_msg("Note: %s takes only the values 0, 1 and 2 and is analysed as quantitative. If it is a "
+                "case/control trait in PLINK coding (1 = control, 2 = case, 0 = missing), add --bt",
+                d.pheno_names[j].c_str());
+    }
+    if (n_minus9)
+      log_msg("Note: %zu value(s) of -9 in %s were treated as missing (PLINK convention)", n_minus9,
+              d.pheno_names[j].c_str());
   }
 
   // ---- covariates (intercept + numeric + dummy-coded categorical)
@@ -275,7 +330,12 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
     if (!categorical[k]) {
       std::vector<double> c(d.N);
       for (size_t i = 0; i < NF; ++i)
-        if (d.geno_map[i] >= 0) parse_double(craw[k][i], c[d.geno_map[i]]);
+        if (d.geno_map[i] >= 0) {
+          double x = 0;
+          if (!parse_double(craw[k][i], x) || !std::isfinite(x))
+            fail("covariate " + cnames[k] + " has a non-finite value for sample " + giid[i]);
+          c[d.geno_map[i]] = x;
+        }
       cols.push_back(std::move(c));
       d.covar_names.push_back(cnames[k]);
     } else {
@@ -314,6 +374,7 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
   log_msg("%zu samples analysed; %zu covariate columns (incl. intercept)", d.N, d.C.c);
   geno.set_sample_map(d.geno_map, d.N);
   geno.set_haploid_dosage(opt.haploid_dosage);
+  geno.set_ref_last(opt.ref_last);
   return d;
 }
 

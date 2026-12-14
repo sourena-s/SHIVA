@@ -18,8 +18,10 @@ jobs:
         run: python3 tests/check_assoc.py build/plink2_gpu testdata
       - name: REGENIE / gene-based reference checks
         run: python3 tests/check_regenie.py build/plink2_gpu testdata
-      - name: Permutation / exchangeability block checks
+      - name: Permutation / exchangeability block checks (incl. PALM reference sets)
         run: python3 tests/check_perm.py build/plink2_gpu testdata
+      - name: Calibration with rare variants and an unbalanced binary trait
+        run: python3 tests/check_calibration.py build/plink2_gpu calibdata
   cuda-compile:
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.4.1-devel-ubuntu22.04

@@ -47,6 +47,9 @@ Phenotypes and covariates:
   --extract FILE                      variant IDs or rsIDs to analyse
   --bt | --qt                         force binary / quantitative (default: auto-detect)
   --haploid-dosage 1|2                dosage of a hemizygous ALT call (default 2)
+  --ref-last                          test the FIRST allele of each variant (REGENIE's default and
+                                      PLINK's A1). Default: the second allele is tested, i.e. the
+                                      first is the reference (SNPTEST, UK Biobank BGEN, REGENIE --ref-first)
 
 Analysis (choose one):
   --assoc                SNPTEST-style single-variant association
@@ -57,9 +60,12 @@ Analysis (choose one):
       --interaction NAME       SNP x covariate interaction (NAME in --covar-name, or "sex")
       --full                   also report covariate effects (ml/em/newml)
       --min-maf X --min-info X
-      --perm [--eb FILE] [--perm-max N (100000)] [--perm-batch B (1000)] [--perm-hits H (10)]
-                               adaptive permutation p-values (Freedman-Lane, methods expected/score)
-                               with FSL PALM exchangeability blocks (single- or multi-level)
+      --perm [--eb FILE] [--within] [--whole] [--perm-max N (100000)] [--perm-batch B (1000)] [--perm-hits H (10)]
+                               adaptive permutation p-values (Freedman-Lane; methods expected/score).
+                               --eb takes FSL PALM exchangeability blocks: one column of block indices
+                               (shuffle within blocks by default, --whole shuffles blocks as units, both
+                               flags together do both) or PALM multi-level columns (positive index =
+                               its sub-blocks shuffle as wholes, negative = they stay in place)
   --mpheno-joint         joint multi-phenotype test (quantitative traits, expected dosage)
   --step1                REGENIE-style step 1: whole-genome ridge regression, LOCO predictions
       --bsize N (1000) --cv K (5) --h2-grid a,b,..
@@ -67,7 +73,8 @@ Analysis (choose one):
       --bt-correction spa|firth|none (spa) --pthresh P (0.05) --min-mac M (5)
       Gene-based: --anno-file F --set-list F --mask-def F [--aaf-bins a,b,..]
                   [--build-mask max|sum|comphet] [--vc-tests skat,skato,skato-acat,acatv,acato]
-                  [--vc-maxAAF X (0.01)] [--vc-weights a,b (1,25)]
+                  [--vc-maxAAF X (0.01)] [--vc-weights a,b (1,25)] [--ultra-rare-mac M (10)]
+                  (--aaf-bins default: 0.01; add 1 for a mask of all annotated variants)
 
 Runtime:
   --out PREFIX  --threads N  --device auto|cpu|gpu  --chunk N
@@ -109,7 +116,7 @@ static std::vector<double> parse_list(const std::string& s) {
 
 Options parse_options(int argc, char** argv) {
   Options o;
-  std::set<std::string> no_arg = {"--perm", "--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
+  std::set<std::string> no_arg = {"--ref-last", "--perm", "--within", "--whole", "--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
                                   "--qt", "--full", "--help", "-h"};
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
@@ -136,6 +143,7 @@ Options parse_options(int argc, char** argv) {
     else if (k == "--extract") o.extract_file = v;
     else if (k == "--bt") o.force_bt = true;
     else if (k == "--qt") o.force_qt = true;
+    else if (k == "--ref-last") o.ref_last = true;
     else if (k == "--haploid-dosage") {
       o.haploid_dosage = std::atoi(v.c_str());
       if (o.haploid_dosage != 1 && o.haploid_dosage != 2) fail("--haploid-dosage must be 1 or 2");
@@ -213,6 +221,8 @@ Options parse_options(int argc, char** argv) {
       o.vc_beta_b = w[1];
     } else if (k == "--perm") o.perm = true;
     else if (k == "--eb") o.eb_file = v;
+    else if (k == "--within") o.eb_within = true;
+    else if (k == "--whole") o.eb_whole = true;
     else if (k == "--perm-max") o.perm_max = std::atol(v.c_str());
     else if (k == "--perm-batch") o.perm_batch = std::atol(v.c_str());
     else if (k == "--perm-hits") o.perm_hits = std::atol(v.c_str());
@@ -226,9 +236,18 @@ Options parse_options(int argc, char** argv) {
   if (o.force_bt && o.force_qt) fail("--bt and --qt are mutually exclusive");
   if (o.pheno_names.empty()) fail("--pheno-name is required");
   if (o.mode == Mode::Step2 && o.pred_list.empty()) fail("--step2 needs --pred");
+  for (double h : o.h2_grid)
+    if (!(h > 0.0 && h < 1.0)) fail("--h2-grid values must lie strictly between 0 and 1");
+  if (o.h2_grid.empty()) fail("--h2-grid is empty");
+  for (double b : o.aaf_bins)
+    if (!(b > 0.0 && b <= 1.0)) fail("--aaf-bins values must be in (0, 1]");
+  if (!(o.pthresh > 0.0 && o.pthresh <= 1.0)) fail("--pthresh must be in (0, 1]");
+  if (!(o.call_threshold > 1.0 / 3.0 && o.call_threshold <= 1.0)) fail("--call-threshold must be in (1/3, 1]");
+  if (o.bsize < 2) fail("--bsize must be at least 2");
   if (o.gene_based() && (o.anno_file.empty() || o.mask_def.empty()))
     fail("gene-based tests need --anno-file, --set-list and --mask-def");
   if (!o.eb_file.empty() && !o.perm) fail("--eb is used with --perm");
+  if ((o.eb_within || o.eb_whole) && o.eb_file.empty()) fail("--within / --whole need a block file (--eb)");
   if (o.perm) {
     if (o.mode != Mode::Assoc) fail("--perm is available with --assoc");
     if (o.method != Method::Expected && o.method != Method::Score)

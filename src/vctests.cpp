@@ -229,35 +229,13 @@ SkatoResult skato(const Vec& Us, const Mat& Phi) {
   return res;
 }
 
-double acatv(const Vec& U, const Mat& K, const std::vector<double>& maf,
-             const std::vector<double>& mac, double a, double b, double ultra_rare_mac) {
-  const size_t m = U.size();
+double acatv(const Vec& U, const Mat& K, const std::vector<double>& maf, double a, double b) {
   std::vector<double> ps, ws;
-  // Ultra-rare variants: weighted burden.
-  double ub = 0, wsum = 0;
-  int nur = 0;
-  std::vector<double> wb(m, 0.0);
-  for (size_t j = 0; j < m; ++j) {
+  for (size_t j = 0; j < U.size(); ++j) {
+    if (!(K(j, j) > 0)) continue;
     const double wbeta = beta_pdf(maf[j], a, b);
-    const double wacat = wbeta * wbeta * maf[j] * (1 - maf[j]);
-    if (mac[j] <= ultra_rare_mac) {
-      wb[j] = wbeta;
-      ub += wbeta * U[j];
-      wsum += wacat;
-      ++nur;
-    } else if (K(j, j) > 0) {
-      ps.push_back(chi2_sf(U[j] * U[j] / K(j, j), 1));
-      ws.push_back(wacat);
-    }
-  }
-  if (nur > 0) {
-    double vb = 0;
-    for (size_t i = 0; i < m; ++i)
-      for (size_t j = 0; j < m; ++j) vb += wb[i] * K(i, j) * wb[j];
-    if (vb > 0) {
-      ps.push_back(chi2_sf(ub * ub / vb, 1));
-      ws.push_back(wsum / nur);
-    }
+    ps.push_back(chi2_sf(U[j] * U[j] / K(j, j), 1));
+    ws.push_back(wbeta * wbeta * maf[j] * (1 - maf[j]));
   }
   if (ps.empty()) return 1.0;
   return acat(ps, ws);

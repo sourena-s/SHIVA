@@ -76,10 +76,8 @@ double chi2_pdf(double x, double df) {
   return std::exp((k - 1.0) * std::log(x) - x / 2.0 - k * std::log(2.0) - std::lgamma(k));
 }
 
-double chi2_isf(double p, double df) {
-  if (p >= 1.0) return 0.0;
-  if (p <= 0.0) return std::numeric_limits<double>::infinity();
-  const double lp = std::log(p);
+double chi2_isf_logp(double lp, double df) {
+  if (!(lp < 0.0)) return 0.0;
   double lo = 0.0, hi = std::max(1.0, df);
   while (log_gamma_q(df / 2.0, hi / 2.0) > lp) {
     lo = hi;
@@ -95,6 +93,12 @@ double chi2_isf(double p, double df) {
     if (hi - lo < 1e-12 * std::max(1.0, hi)) break;
   }
   return 0.5 * (lo + hi);
+}
+
+double chi2_isf(double p, double df) {
+  if (p >= 1.0) return 0.0;
+  if (p <= 0.0) return std::numeric_limits<double>::infinity();
+  return chi2_isf_logp(std::log(p), df);
 }
 
 double beta_pdf(double x, double a, double b) {
@@ -180,11 +184,20 @@ LiuParams liu_params_mod(const std::vector<double>& lambda) {
 }
 
 double mixchisq_sf_liu(double q, const std::vector<double>& lambda_in) {
+  // Central chi-square matched on mean, variance and skewness (Pearson / Imhof
+  // three-moment approximation). Used only as a fallback near the mean, where the
+  // saddlepoint formula is numerically unstable.
   const auto lambda = clean_lambda(lambda_in);
   if (lambda.empty()) return 1.0;
-  const LiuParams P = liu_params_mod(lambda);
-  const double qn = (q - P.muQ) / P.sigmaQ * std::sqrt(2.0 * P.l) + P.l;
-  return chi2_sf(qn, P.l);
+  double c1 = 0, c2 = 0, c3 = 0;
+  for (double l : lambda) {
+    c1 += l;
+    c2 += l * l;
+    c3 += l * l * l;
+  }
+  const double df = c2 * c2 * c2 / (c3 * c3);
+  const double x = df + (q - c1) * std::sqrt(df / c2);
+  return x > 0 ? chi2_sf(x, df) : 1.0;
 }
 
 double mixchisq_sf_spa(double q, const std::vector<double>& lambda_in) {

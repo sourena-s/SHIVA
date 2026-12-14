@@ -18,6 +18,7 @@ struct Options {
   std::vector<std::string> pheno_names, covar_names;
   bool force_bt = false, force_qt = false;
   int haploid_dosage = 2;
+  bool ref_last = false;  // test the first allele instead of the second
 
   // runtime
   std::string out = "plink2_gpu";
@@ -62,6 +63,7 @@ struct Options {
   // adaptive permutation (PALM-style exchangeability blocks)
   bool perm = false;
   std::string eb_file;
+  bool eb_within = false, eb_whole = false;  // PALM -within / -whole (one-column block files)
   long perm_max = 100000;
   long perm_batch = 1000;
   long perm_hits = 10;

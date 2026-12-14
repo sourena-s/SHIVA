@@ -151,7 +151,7 @@ Vec mix_null_start(const MixData& d) {
   Vec th(d.dim(), 0.0);
   const Vec* off = d.off.empty() ? nullptr : &d.off;
   if (d.binary) {
-    NullFit f = fit_logistic_null(d.y, d.C, mask, off);
+    NullFit f = fit_logistic_null(d.y, d.C, mask, off, 100, false);
     for (int j = 0; j < d.p; ++j) th[j] = f.gamma[j];
   } else {
     NullFit f = fit_linear_null(d.y, d.C, mask, off);
@@ -169,9 +169,10 @@ static void em_step(const MixData& d, const std::vector<uint8_t>& free, Vec& th,
   std::vector<uint8_t> fz = free;
   if (!d.binary) fz[d.p + d.k] = 0;
   Vec step;
-  if (solve_free(ev.info, ev.grad, fz, step)) {
+  if (!solve_free(ev.info, ev.grad, fz, step)) return;
+  for (double scale = 1.0; scale > 1e-4; scale *= 0.5) {
     Vec th2 = th;
-    for (size_t j = 0; j < th.size(); ++j) th2[j] += step[j];
+    for (size_t j = 0; j < th.size(); ++j) th2[j] += scale * step[j];
     if (!d.binary && free[d.p + d.k]) {
       // Closed-form variance update given the new regression parameters and E-step weights.
       // weights from the current th; recompute residuals under th2 using the same weights:
@@ -210,9 +211,10 @@ static void em_step(const MixData& d, const std::vector<uint8_t>& free, Vec& th,
       th2[p + k] = std::log(std::max(num / d.n, 1e-300));
     }
     const double ll2 = mix_loglik(d, th2);
-    if (ll2 >= ll - 1e-10) {
+    if (ll2 >= ll - 1e-12 * (1.0 + std::fabs(ll))) {
       th = th2;
       ll = ll2;
+      return;
     }
   }
 }

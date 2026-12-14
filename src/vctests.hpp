@@ -20,9 +20,9 @@ struct SkatoResult {
 // SKAT-O over the SKAT package's "optimal.adj" grid (Lee et al. 2012).
 SkatoResult skato(const Vec& Us, const Mat& Phi);
 
-// ACAT-V (Liu et al. 2019). Per-variant chi2_1 statistics z2[j] = Us_j^2 / Phi_jj.
-// Variants with mac <= ultra_rare_mac are collapsed into one burden test.
-double acatv(const Vec& U, const Mat& K, const std::vector<double>& maf,
-             const std::vector<double>& mac, double a, double b, double ultra_rare_mac);
+// ACAT-V (Liu et al. 2019): Cauchy combination of the single-variant tests
+// U_j^2 / K_jj with weights dbeta(maf_j; a, b)^2 * maf_j * (1 - maf_j).
+// Ultra-rare variants are expected to have been collapsed by the caller.
+double acatv(const Vec& U, const Mat& K, const std::vector<double>& maf, double a, double b);
 
 }  // namespace pg

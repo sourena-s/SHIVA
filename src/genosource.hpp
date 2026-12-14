@@ -17,7 +17,8 @@ struct VariantInfo {
 };
 
 // A chunk of variants, probabilities stored structure-of-arrays:
-// p[(v * 3 + g) * N + i] = P(sample i has g copies of allele 2 at variant v).
+// p[(v * 3 + g) * N + i] = P(sample i has g copies of the tested allele at variant v)
+// (the file's second allele unless --ref-last; info.a2 always names the tested allele).
 struct ProbBlock {
   size_t N = 0, nvar = 0;
   std::vector<VariantInfo> info;
@@ -45,6 +46,9 @@ class GenoSource {
   const std::vector<std::string>& sample_iids() const { return iid_; }
   const std::vector<std::string>& sample_fids() const { return fid_; }
   size_t num_file_samples() const { return iid_.size(); }
+  // Replaces the sample IDs (same order), e.g. after "FID_IID" labels embedded in
+  // a BGEN file have been resolved against the phenotype file.
+  void rename_samples(std::vector<std::string> fid, std::vector<std::string> iid);
   // Total variant count if known up front, else 0.
   virtual size_t num_variants() const = 0;
   virtual std::string describe() const = 0;
@@ -53,6 +57,11 @@ class GenoSource {
   void set_sample_map(const std::vector<int>& map, size_t n);
   // sex per analysis sample: 1 male, 2 female, 0 unknown (used for haploid coding).
   void set_haploid_dosage(int d) { haploid_dosage_ = d; }
+  // By default the tested allele is the file's second allele (BGEN/GEN allele B,
+  // PLINK A2), i.e. the first allele is the reference. With ref_last the first
+  // allele is tested instead (REGENIE's default, PLINK's A1); the alleles are then
+  // swapped in the variant information so that "allele 2" is always the tested one.
+  void set_ref_last(bool v) { ref_last_ = v; }
 
   // Reads the next variant's raw record. Returns false at end of file.
   virtual bool next_raw(RawVariant& rv) = 0;
@@ -78,6 +87,7 @@ class GenoSource {
   std::vector<int> map_;
   size_t n_analysed_ = 0;
   int haploid_dosage_ = 2;
+  bool ref_last_ = false;
   size_t skipped_ = 0;
 };
 

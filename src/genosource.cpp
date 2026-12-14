@@ -14,6 +14,13 @@ void ProbBlock::reserve(size_t n_samples, size_t max_var) {
   info.resize(max_var);
 }
 
+void GenoSource::rename_samples(std::vector<std::string> fid, std::vector<std::string> iid) {
+  if (fid.size() != iid_.size() || iid.size() != iid_.size())
+    fail("internal: rename_samples size mismatch");
+  fid_ = std::move(fid);
+  iid_ = std::move(iid);
+}
+
 void GenoSource::set_sample_map(const std::vector<int>& map, size_t n) {
   if (map.size() != iid_.size()) fail("sample map size does not match genotype file");
   map_ = map;
@@ -29,6 +36,7 @@ void GenoSource::put_diploid(int file_idx, double pAA, double pAB, double pBB, f
     put_missing(file_idx, p0, p1, p2, miss);
     return;
   }
+  if (ref_last_) std::swap(pAA, pBB);  // count the first allele instead of the second
   // Renormalise (BGEN rounding can leave sums slightly off 1).
   p0[a] = static_cast<float>(pAA / s);
   p1[a] = static_cast<float>(pAB / s);
@@ -38,10 +46,17 @@ void GenoSource::put_diploid(int file_idx, double pAA, double pAB, double pBB, f
 
 void GenoSource::put_haploid(int file_idx, double pA, double pB, float* p0, float* p1, float* p2,
                              uint8_t* miss) const {
-  if (haploid_dosage_ == 1)
-    put_diploid(file_idx, pA, pB, 0.0, p0, p1, p2, miss);
-  else
+  // A hemizygous call of the counted allele has dosage 1 or 2 (--haploid-dosage).
+  // put_diploid applies --ref-last, so with dosage 1 the pair is pre-swapped here to
+  // end up as (P(0 copies), P(1 copy), 0) of the counted allele.
+  if (haploid_dosage_ == 1) {
+    if (ref_last_)
+      put_diploid(file_idx, 0.0, pA, pB, p0, p1, p2, miss);
+    else
+      put_diploid(file_idx, pA, pB, 0.0, p0, p1, p2, miss);
+  } else {
     put_diploid(file_idx, pA, 0.0, pB, p0, p1, p2, miss);
+  }
 }
 
 void GenoSource::put_missing(int file_idx, float* p0, float* p1, float* p2, uint8_t* miss) const {
@@ -80,6 +95,7 @@ size_t GenoSource::read_chunk(size_t max_var, ProbBlock& blk) {
       for (size_t i = 0; i < N; ++i) nm += ms[i];
       blk.nmiss[v] = nm;
       blk.info[v] = std::move(raws[v].info);
+      if (ref_last_) std::swap(blk.info[v].a1, blk.info[v].a2);
     });
   }
   oe.rethrow();
