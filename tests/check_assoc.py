@@ -227,11 +227,11 @@ for pheno, binary in [("qt", False), ("bt", True)]:
             r = (sm.Logit(y[mm], Xd).fit(disp=0, tol=1e-12, maxiter=500) if binary else sm.OLS(y[mm], Xd).fit())
         except np.linalg.LinAlgError:
             continue
-        if r.bse[-1] > 100:  # separation: both fits are meaningless
+        if not (0 < r.bse[-1] < 100):  # separation / degenerate design: no meaningful fit
             continue
         row = res[res.ID == vid].iloc[0]
         if np.isnan(row.CHISQ):  # we declined to fit: must say why
-            if row.NOTE not in ("too_few_samples", "fit_failed", "separation", "singular"):
+            if row.NOTE not in ("too_few_samples", "fit_failed", "separation", "singular", "monomorphic"):
                 worst = 1
             continue
         worst = max(worst, abs(row.BETA_ADD - r.params[-1]) / (abs(r.params[-1]) + 1e-3),
