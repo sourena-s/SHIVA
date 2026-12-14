@@ -126,49 +126,105 @@ SkatoResult skato(const Vec& Us, const Mat& Phi) {
     const double rc = res.rho[r];
     tau[r] = (static_cast<double>(m) * m * rc + scof2 * (1 - rc)) * zz;
   }
-  // Per-rho quantiles at pmin (Liu moment matching, as in SKAT_Optimal_Each_Q).
+  // Per-rho quantiles at pmin. The SKAT package uses Liu's moment approximation
+  // here; we invert the same exact distribution that produced p_rho, so that
+  // P(Q_rho > q_rho) = pmin holds exactly (Liu starts the search).
   std::vector<double> qr(nr);
+  const double lpmin = std::log(pmin);
   for (size_t r = 0; r < nr; ++r) {
     if (lam_rho[r].empty()) {
       qr[r] = 1e300;
       continue;
     }
     LiuParams P = liu_params_mod(lam_rho[r]);
-    const double qorg = chi2_isf(pmin, P.l);
-    qr[r] = (qorg - P.muX) / P.sigmaX * P.sigmaQ + P.muQ;
+    const double q0 = (chi2_isf(pmin, P.l) - P.muX) / P.sigmaX * P.sigmaQ + P.muQ;
+    // Root of log sf(x) = log pmin by bracketed secant (Illinois) from the Liu start.
+    auto g = [&](double x) {
+      return std::log(std::max(1e-320, mixchisq_sf(x, lam_rho[r]))) - lpmin;
+    };
+    double a = std::max(1e-12, 0.8 * q0), b = std::max(2e-12, 1.25 * q0);
+    double ga = g(a), gb = g(b);
+    for (int it = 0; it < 60 && ga < 0; ++it) { b = a; gb = ga; a *= 0.5; ga = g(a); }
+    for (int it = 0; it < 60 && gb > 0; ++it) { a = b; ga = gb; b *= 2.0; gb = g(b); }
+    double x = b;
+    int side = 0;
+    for (int it = 0; it < 100; ++it) {
+      x = (a * gb - b * ga) / (gb - ga);
+      const double gx = g(x);
+      if (std::fabs(gx) < 1e-8 || std::fabs(b - a) < 1e-12 * b) break;
+      if (gx > 0) {
+        a = x; ga = gx;
+        if (side == -1) gb *= 0.5;
+        side = -1;
+      } else {
+        b = x; gb = gx;
+        if (side == 1) ga *= 0.5;
+        side = 1;
+      }
+    }
+    qr[r] = x;
   }
   double lsum = 0;
   for (double l : lam) lsum += l;
+  if (lsum <= 0) lsum = 1e-300;
   const double sd1 = std::sqrt(std::max(0.0, varQ - varRemain)) / std::sqrt(varQ);
-  // Integrate over x ~ chi2_1 using x = u^2 (removes the density singularity):
-  //   p = 1 - int_0^{sqrt(40)} F_kappa(min_rho (q_rho - tau_rho u^2)/(1-rho)) 2 phi(u) du
-  auto integrand = [&](double u) {
-    const double x = u * u;
+  // p = int_0^inf S_kappa(m(x)) dchisq_1(x) dx, m(x) = min_rho (q_rho - tau_rho x)/(1 - rho),
+  // with x = u^2 (removes the density singularity) over [0, 40] plus the chi2_1 tail.
+  // S_kappa is evaluated on a grid and interpolated in log space.
+  // Upper limit: SKAT integrates x over [0, 40]; extend it so the neglected chi2_1
+  // tail stays far below pmin (needed for very significant genes).
+  const int nint = 2000;
+  const double xmax = std::max(40.0, chi2_isf(std::max(1e-300, 1e-4 * pmin), 1));
+  const double Umax = std::sqrt(xmax), h = Umax / nint;
+  std::vector<double> stv(nint + 1);
+  double st_lo = 1e300, st_hi = -1e300;
+  for (int i = 0; i <= nint; ++i) {
+    const double x = (i * h) * (i * h);
     double mn = 1e300;
     for (size_t r = 0; r < nr; ++r) {
       const double rc = std::min(res.rho[r], 0.999);
       mn = std::min(mn, (qr[r] - tau[r] * x) / (1 - rc));
     }
-    double cdf;
-    if (mn > lsum * 1e4) {
-      cdf = 1.0;
-    } else {
-      const double st = (mn - muQ) * sd1 + muQ;
-      cdf = lam.empty() ? 1.0 : 1.0 - mixchisq_sf(st, lam);
+    stv[i] = (mn > lsum * 1e4) ? -1e300 : (mn - muQ) * sd1 + muQ;  // -1e300 marks "S = 0"
+    if (stv[i] > 0) {  // S = 1 for st <= 0, so the grid only needs st > 0
+      st_lo = std::min(st_lo, stv[i]);
+      st_hi = std::max(st_hi, stv[i]);
     }
-    cdf = std::min(1.0, std::max(0.0, cdf));
-    return cdf * 2.0 * dnorm(u);
+  }
+  const int ng = 64;
+  std::vector<double> gx(ng), glog(ng);
+  if (st_hi >= st_lo && !lam.empty()) {
+    for (int g = 0; g < ng; ++g) {
+      gx[g] = st_lo + (st_hi - st_lo) * g / (ng - 1.0);
+      const double sf = gx[g] <= 0 ? 1.0 : mixchisq_sf(gx[g], lam);
+      glog[g] = std::log(std::max(sf, 1e-300));
+    }
+  }
+  auto S_at = [&](double st) {
+    if (st < -1e299) return 0.0;
+    if (lam.empty() || st <= 0) return 1.0;
+    if (st_hi <= st_lo) return std::exp(glog[0]);
+    const double t = (st - st_lo) / (st_hi - st_lo) * (ng - 1);
+    int i = static_cast<int>(std::floor(t));
+    i = std::max(0, std::min(ng - 2, i));
+    const double f = t - i;
+    // Catmull-Rom cubic in log S
+    const double p0 = glog[std::max(0, i - 1)], p1 = glog[i], p2 = glog[i + 1],
+                 p3 = glog[std::min(ng - 1, i + 2)];
+    const double v = p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+    return std::min(1.0, std::exp(v));
   };
-  const int nint = 2000;
-  const double U = std::sqrt(40.0), h = U / nint;
-  double s = integrand(0.0) + integrand(U);
-  for (int i = 1; i < nint; ++i) s += (i % 2 ? 4.0 : 2.0) * integrand(i * h);
-  const double integral = s * h / 3.0;
-  double pv = 1.0 - integral;
+  double s = 0.0;
+  for (int i = 0; i <= nint; ++i) {
+    const double wgt = (i == 0 || i == nint) ? 1.0 : (i % 2 ? 4.0 : 2.0);
+    s += wgt * S_at(stv[i]) * 2.0 * dnorm(i * h);
+  }
+  double pv = s * h / 3.0;
   const double multi = nr < 3 ? 2.0 : 3.0;
-  if (!(pv > 0)) pv = pmin * multi;
-  // As in SKAT: the integral loses precision far in the tail.
-  if (pv > 1) pv = 1;
+  if (!(pv > 0)) pv = pmin * multi;  // as in SKAT
+  // The SKAT-O p-value always lies in [pmin, n_rho * pmin].
+  pv = std::max(pv, pmin);
+  pv = std::min(pv, std::min(1.0, pmin * static_cast<double>(nr)));
   res.p_skato = pv;
   return res;
 }

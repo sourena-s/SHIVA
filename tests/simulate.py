@@ -233,6 +233,40 @@ with open(f"{out}/anno.txt", "w") as fa, open(f"{out}/setlist.txt", "w") as fs:
 with open(f"{out}/masks.txt", "w") as f:
     f.write("M1 LoF\nM2 LoF,missense\nM3 LoF,missense,synonymous\n")
 
+# chrX: females diploid, males haploid (ploidy 1) -- BGEN v1.2 layout 2, zlib
+def write_x(path, nvar=30):
+    xr = np.random.default_rng(99)
+    body = b"".join(struct.pack("<H", len(s_)) + s_.encode() for s_ in sample_ids)
+    LSI = 8 + len(body)
+    pX = []
+    with open(path, "wb") as f:
+        f.write(struct.pack("<I", 20 + LSI))
+        f.write(struct.pack("<III", 20, nvar, N) + b"bgen" + struct.pack("<I", 1 | (2 << 2) | (1 << 31)))
+        f.write(struct.pack("<II", LSI, N) + body)
+        for v in range(nvar):
+            vid = f"X:{5000 + v}"
+            f.write(struct.pack("<H", len(vid)) + vid.encode() + struct.pack("<H", len(vid)) + vid.encode())
+            f.write(struct.pack("<H", 1) + b"X" + struct.pack("<I", 5000 + v))
+            f.write(struct.pack("<H", 2) + struct.pack("<I", 1) + b"A" + struct.pack("<I", 1) + b"G")
+            vals, ploidy, rows = [], [], []
+            for i in range(N):
+                if sex[i] == 1:
+                    a = int(xr.integers(0, 256))
+                    vals.append(a); ploidy.append(1)
+                    rows.append((a / 255, 0.0, 1 - a / 255, 1))
+                else:
+                    a = int(xr.integers(0, 200)); b = int(xr.integers(0, 256 - a))
+                    vals += [a, b]; ploidy.append(2)
+                    rows.append((a / 255, b / 255, 1 - (a + b) / 255, 2))
+            raw = struct.pack("<IHBB", N, 2, 1, 2) + bytes(ploidy) + struct.pack("<BB", 0, 8) + bytes(vals)
+            comp = zlib.compress(raw)
+            f.write(struct.pack("<II", len(comp) + 4, len(raw)) + comp)
+            pX.append(rows)
+    return np.array(pX)
+
+
+np.save(f"{out}/probs_x.npy", write_x(f"{out}/geno_x.bgen"))
+
 np.savez_compressed(f"{out}/probs.npz", probs=qprobs, missing=missing,
                     ids=np.array([v["id"] for v in variants]), chrom=np.array([v["chrom"] for v in variants]))
 print(f"wrote {M} variants x {N} samples to {out}")

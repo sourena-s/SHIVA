@@ -110,7 +110,7 @@ void run_mpheno(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) 
       const auto& inf = blk.info[v];
       if (!extract.empty() && !extract.count(inf.id) && !extract.count(inf.rsid)) continue;
       if (cond_ids.count(inf.id) || cond_ids.count(inf.rsid)) continue;
-      if (!(sum[v].maf >= opt.min_maf) || !(sum[v].info >= opt.min_info)) continue;
+      if (!(sum[v].maf >= opt.min_maf) || (opt.min_info > 0 && !(sum[v].info >= opt.min_info))) continue;
       const double* G = Gh.data() + static_cast<size_t>(v) * nc * a;
       auto g = [&](int row, int col) { return G[row + static_cast<size_t>(col) * a]; };
       auto tri = [&](int x, int y) {

@@ -128,7 +128,11 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
     for (size_t j = 0; j < q; ++j)
       nulls.push_back(make_step2_null(ds, j, preds.at(ds.pheno_names[j]).get(chr), be));
 
-    for (size_t s : it->second) {
+    const std::vector<size_t>& chr_sets = it->second;
+    std::vector<std::vector<std::string>> set_rows(chr_sets.size(), std::vector<std::string>(q));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long si = 0; si < static_cast<long>(chr_sets.size()); ++si) {
+      const size_t s = chr_sets[si];
       const GeneSet& gs = sets[s];
       std::vector<const SparseVar*> vars;
       std::vector<std::string> annos;
@@ -190,7 +194,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
             if (v->aaf <= opt.vc_max_aaf && v->mac > 0) vv.push_back(v);
           const size_t m = vv.size();
           if (m == 0) {
-            for (size_t j = 0; j < q; ++j) outs[j]->write(rows[j].str());
+            for (size_t j = 0; j < q; ++j) set_rows[si][j] += rows[j].str();
             continue;
           }
           // triplets sorted by sample for G'VG accumulation
@@ -284,9 +288,11 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
             }
           }
         }
-        for (size_t j = 0; j < q; ++j) outs[j]->write(rows[j].str());
+        for (size_t j = 0; j < q; ++j) set_rows[si][j] += rows[j].str();
       }
     }
+    for (const auto& sr : set_rows)
+      for (size_t j = 0; j < q; ++j) outs[j]->write(sr[j]);
     store.clear();
   };
 

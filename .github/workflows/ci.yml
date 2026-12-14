@@ -1,0 +1,29 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  cpu-build-and-reference-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake zlib1g-dev libzstd-dev libopenblas-dev liblapack-dev
+          pip install --break-system-packages numpy scipy pandas statsmodels zstandard
+      - name: Build
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPG_NATIVE=OFF && cmake --build build -j
+      - name: Simulate test data
+        run: python3 tests/simulate.py testdata
+      - name: Association reference checks
+        run: python3 tests/check_assoc.py build/plink2_gpu testdata
+      - name: REGENIE / gene-based reference checks
+        run: python3 tests/check_regenie.py build/plink2_gpu testdata
+  cuda-compile:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: apt-get update && apt-get install -y cmake zlib1g-dev libzstd-dev libopenblas-dev liblapack-dev
+      - name: Build with CUDA (sm_80, sm_90)
+        run: cmake -S . -B build-cuda -DPG_CUDA=ON -DPG_NATIVE=OFF && cmake --build build-cuda -j

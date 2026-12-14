@@ -315,7 +315,7 @@ void run_step2(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
       fill[v] = {static_cast<float>((1 - f) * (1 - f)), static_cast<float>(2 * f * (1 - f)),
                  static_cast<float>(f * f)};
       const double mac = 2.0 * sum[v].n_called * sum[v].maf;
-      if (!(mac >= opt.min_mac) || !(sum[v].maf >= opt.min_maf) || !(sum[v].info >= opt.min_info))
+      if (!(mac >= opt.min_mac) || !(sum[v].maf >= opt.min_maf) || (opt.min_info > 0 && !(sum[v].info >= opt.min_info)))
         keep[v] = 0;
       const auto& inf = blk.info[v];
       if (!extract.empty() && !extract.count(inf.id) && !extract.count(inf.rsid)) keep[v] = 0;

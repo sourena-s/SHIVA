@@ -244,13 +244,38 @@ double mixchisq_sf_imhof(double q, const std::vector<double>& lambda_in, bool* o
   if (q <= 0.0) return 1.0;
   if (lambda.size() == 1) return chi2_sf(q / lambda[0], 1.0);
 
-  const double k = 0.5 * lambda.size();
-  double slog = 0.0;
-  for (double l : lambda) slog += 0.5 * std::log(l);
-  const double eps = 1e-11;
-  // Integration-by-parts tail bound: |tail| <~ 2 / (pi * (q/2) * U^(1+k) * prod sqrt(l)).
-  double logU = (std::log(4.0 / (kPi * q * eps)) - slog) / (1.0 + k);
-  double U = std::exp(std::min(logU, std::log(1e7)));
+  const double eps = 1e-10;
+  double lsum = 0.0;
+  for (double l : lambda) lsum += l;
+  if (q < 1e-10 * lsum) return 1.0;
+  // Truncation point U: the smallest power of two where either Imhof's bound
+  // (using only factors with lambda*u >= 1) or the integration-by-parts bound
+  // 2 / (pi |theta'(U)| U rho(U)) falls below eps.
+  auto tail_bound = [&](double U) {
+    double logprod = 0.0, kJ = 0.0, lrho = 0.0, dth = -0.5 * q;
+    for (double l : lambda) {
+      const double lu = l * U;
+      lrho += 0.25 * std::log1p(lu * lu);
+      dth += 0.5 * l / (1.0 + lu * lu);
+      if (lu >= 1.0) {
+        logprod += 0.5 * std::log(l);
+        kJ += 0.5;
+      }
+    }
+    double b = 1e300;
+    if (kJ > 0) b = std::exp(-std::log(kPi * kJ) - kJ * std::log(U) - logprod);
+    if (std::fabs(dth) >= 0.25 * q)
+      b = std::min(b, 2.0 / (kPi * std::fabs(dth) * U * std::exp(lrho)));
+    return b;
+  };
+  double U = 1.0;
+  while (tail_bound(U) > eps) {
+    U *= 2.0;
+    if (U > 4e6) {
+      if (ok) *ok = false;
+      return mixchisq_sf_spa(q * lmax, lambda_in);
+    }
+  }
 
   auto f = [&](double u) {
     if (u == 0.0) {
@@ -267,53 +292,24 @@ double mixchisq_sf_imhof(double q, const std::vector<double>& lambda_in, bool* o
     return std::sin(th) / (u * std::exp(lr));
   };
 
-  static const double xgk[8] = {0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
-                                0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-                                0.586087235467691130294144845693013, 0.405845151377397166906606412076961,
-                                0.207784955007898467600689403773245, 0.0};
-  static const double wgk[8] = {0.022935322010529224963732008058970, 0.063092092629978553290700663189204,
-                                0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-                                0.169004726639267902826583426598550, 0.190350578064785409913256402421014,
-                                0.204432940075298892414161999234649, 0.209482141084727828012999174891714};
-  static const double wg[4] = {0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
-                               0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
-  auto gk = [&](double a, double b, double& err) {
-    const double c = 0.5 * (a + b), h = 0.5 * (b - a);
-    const double fc = f(c);
-    double rk = wgk[7] * fc, rg = wg[3] * fc;
-    for (int j = 0; j < 7; ++j) {
-      const double dx = h * xgk[j];
-      const double s = f(c - dx) + f(c + dx);
-      rk += wgk[j] * s;
-      if (j % 2 == 1) rg += wg[j / 2] * s;
-    }
-    err = std::fabs((rk - rg) * h);
-    return rk * h;
-  };
-
-  // Base step resolves both the oscillation (period 4*pi/q) and the curvature near 0.
-  double h = std::min(0.5, kPi / std::max(q, 1e-3));
-  double total = 0.0;
-  for (int refine = 0; refine < 4; ++refine) {
-    const double nint = std::ceil(U / h);
-    if (nint > 4e6) {
-      if (ok) *ok = false;
-      return mixchisq_sf_spa(q * lmax, lambda_in);
-    }
-    total = 0.0;
-    double errsum = 0.0;
-    const long n = static_cast<long>(nint);
-    for (long i = 0; i < n; ++i) {
-      const double a = i * h, b = std::min(U, (i + 1) * h);
-      double e;
-      total += gk(a, b, e);
-      errsum += e;
-    }
-    if (errsum < 1e-10) break;
-    h *= 0.5;
+  // Midpoint rule on the inversion integral (as in Davies' algorithm). With step
+  // d the discretisation equals the exact answer for a distribution wrapped with
+  // period 4*pi/d, so choosing 4*pi/d = L with P(Q > q + L) negligible (and
+  // q - L < 0) makes the aliasing error vanish; the rule is otherwise spectrally
+  // accurate for this smooth integrand.
+  const double L = q + 2.0 * lsum + 60.0;  // lambda scaled so that max = 1
+  const double d = 4.0 * kPi / L;
+  const double nterm = std::ceil(U / d);
+  if (nterm > 2e7) {
+    if (ok) *ok = false;
+    return mixchisq_sf_spa(q * lmax, lambda_in);
   }
+  double total = 0.0;
+  const long n = static_cast<long>(nterm);
+  for (long i = 0; i < n; ++i) total += f((i + 0.5) * d);
+  total *= d;
   const double p = 0.5 + total / kPi;
-  if (!(p >= 0.0) || p > 1.0 + 1e-8) {
+  if (!(p >= -1e-9) || p > 1.0 + 1e-8) {
     if (ok) *ok = false;
     return mixchisq_sf_spa(q * lmax, lambda_in);
   }

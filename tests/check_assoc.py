@@ -357,5 +357,24 @@ for vid in IDS[[2, 3]]:
     worst = max(worst, abs(row.BETA_ADD - r.params[-1]) / abs(r.params[-1]))
 check("phased BGEN decoding", worst < 1e-4, f"worst rel diff {worst:.1e}")
 
+# ---------------------------------------------------------------- 7. haploid chrX samples
+PX = np.load(f"{D}/probs_x.npy")  # variants x N x (pA, pAB, pB, ploidy)
+y = yvec("qt")
+m = ~np.isnan(y)
+worst = 0
+for hd in (1, 2):
+    subprocess.run([BIN, "--bgen", f"{D}/geno_x.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt",
+                    "--assoc", "--method", "expected", "--haploid-dosage", str(hd), "--out", f"{D}/x{hd}"],
+                   capture_output=True, check=True)
+    res = load(f"x{hd}", "qt", "add", "expected")
+    for v in range(0, 30, 7):
+        pr = PX[v]
+        hap = pr[:, 3] == 1
+        x = np.where(hap, hd * pr[:, 2], pr[:, 1] + 2 * pr[:, 2])
+        r = sm.OLS(y[m], np.column_stack([np.ones(m.sum()), x[m]])).fit()
+        row = res[res.ID == f"X:{5000 + v}"].iloc[0]
+        worst = max(worst, abs(row.BETA_ADD - r.params[-1]) / abs(r.params[-1]))
+check("haploid (male chrX) decoding, --haploid-dosage 1 and 2", worst < 2e-5, f"worst rel diff {worst:.1e}")
+
 print(f"\n{len(FAILS)} failure(s)" + (": " + ", ".join(FAILS) if FAILS else ""))
 sys.exit(1 if FAILS else 0)

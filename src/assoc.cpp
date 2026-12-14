@@ -687,7 +687,7 @@ void run_assoc(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
       const auto& inf = blk.info[v];
       if (!extract.empty() && !extract.count(inf.id) && !extract.count(inf.rsid)) keep[v] = 0;
       if (cond_ids.count(inf.id) || cond_ids.count(inf.rsid)) keep[v] = 0;
-      if (!(sum[v].maf >= opt.min_maf) || !(sum[v].info >= opt.min_info)) keep[v] = 0;
+      if (!(sum[v].maf >= opt.min_maf) || (opt.min_info > 0 && !(sum[v].info >= opt.min_info))) keep[v] = 0;
     }
 
     for (size_t mi = 0; mi < opt.models.size(); ++mi) {
