@@ -14,6 +14,7 @@
 // variant. Each batch is one GEMM of the permuted residuals against the
 // genotype moments, so it runs on the GPU when available.
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -23,6 +24,7 @@
 #include "assoc.hpp"
 #include "glm.hpp"
 #include "perm.hpp"
+#include "permtail.hpp"
 #include "permtree.hpp"
 #include "stats.hpp"
 #include "util.hpp"
@@ -49,6 +51,7 @@ struct VarStatic {
   double tobs = kNaN;
   long hits = 0, nperm = 0;
   bool done = false;
+  TailRec tail;  // --perm-tail
 };
 
 ProbBlock subset_block(const ProbBlock& blk, const std::vector<size_t>& idx,
@@ -112,7 +115,8 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
       const std::string path = opt.out + "." + ds.pheno_names[j] + "." + model_name(m) + "." +
                                method_name(opt.method) + ".perm.tsv";
       outs[j].push_back(std::make_unique<TsvWriter>(path));
-      outs[j].back()->write("CHROM\tPOS\tID\tRSID\tALLELE_A\tALLELE_B\tN\tEAF\tCHISQ\tDF\tP\tEMP_P\tNPERM\tHITS\n");
+      outs[j].back()->write(std::string("CHROM\tPOS\tID\tRSID\tALLELE_A\tALLELE_B\tN\tEAF\tCHISQ\tDF\tP\tEMP_P\tNPERM\tHITS") +
+                            (opt.perm_tail ? "\tTAIL_P\tTAIL_NEXC\n" : "\n"));
       log_msg("Writing %s", path.c_str());
     }
 
@@ -297,6 +301,7 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
                                    G[B + b + static_cast<size_t>(k + T + tri(a, c)) * R];
               }
               const double tb = stat(s, U, Q, rrb[b]);
+              if (opt.perm_tail) s.tail.add(std::isfinite(tb) ? tb : std::numeric_limits<double>::infinity());
               // A permuted statistic that cannot be computed counts against the variant.
               if (!(tb < tol) && ++s.hits >= opt.perm_hits) {
                 // Besag & Clifford: stop at the permutation that brings the h-th exceedance.
@@ -312,6 +317,16 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
                     act.end());
         }
 
+        // ---- tail fits for variants that reached the cap short of --perm-hits
+        std::vector<TailFit> fits(opt.perm_tail ? nv : 0);
+        if (opt.perm_tail) {
+#pragma omp parallel for schedule(dynamic, 1)
+          for (long v = 0; v < static_cast<long>(nv); ++v) {
+            const VarStatic& s = vs[v];
+            if (keep[v] && s.ok && !s.done && s.nperm > 0)
+              fits[v] = gpd_tail_pvalue(s.tail, s.tobs, opt.seed ^ std::hash<std::string>{}(blk.info[v].id) ^ (j << 20));
+          }
+        }
         // ---- write
         std::ostringstream os;
         for (size_t v = 0; v < nv; ++v) {
@@ -326,7 +341,12 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
              << '\t' << inf.a2 << '\t' << pp.n << '\t' << fmt_g(sum[v].eaf) << '\t'
              << fmt_g(s.tobs) << '\t' << k << '\t'
              << fmt_g(s.ok ? chi2_sf(s.tobs, k) : kNaN) << '\t' << fmt_g(emp) << '\t' << s.nperm
-             << '\t' << s.hits << '\n';
+             << '\t' << s.hits;
+          if (opt.perm_tail) {
+            if (fits[v].ok) os << '\t' << fmt_g(fits[v].p) << '\t' << fits[v].nexc;
+            else os << "\tNA\tNA";
+          }
+          os << '\n';
         }
         outs[j][mi]->write(os.str());
       }

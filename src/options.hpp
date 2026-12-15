@@ -71,6 +71,8 @@ struct Options {
   long perm_batch = 1000;
   long perm_hits = 10;
   long perm_dump = 0;
+  bool perm_tail = false;      // --perm-tail: GPD tail p-value at the permutation cap
+  bool perm_max_set = false;
 
   bool gene_based() const { return !set_list.empty(); }
 };

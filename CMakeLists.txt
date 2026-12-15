@@ -40,6 +40,7 @@ set(PG_SOURCES
   src/vctests.cpp
   src/permtree.cpp
   src/perm.cpp
+  src/permtail.cpp
   src/permassoc.cpp
 )
 

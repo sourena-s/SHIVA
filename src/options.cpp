@@ -66,6 +66,9 @@ Analysis (choose one):
                                (shuffle within blocks by default, --whole shuffles blocks as units, both
                                flags together do both) or PALM multi-level columns (positive index =
                                its sub-blocks shuffle as wholes, negative = they stay in place)
+      --perm-tail              tests still short of --perm-hits at --perm-max (default 10000 with
+                               this flag) get TAIL_P from a generalised Pareto fit to the largest
+                               permuted statistics (exponential or heavier tail)
   --mpheno-joint         joint multi-phenotype test (quantitative traits, expected dosage)
   --step1                REGENIE-style step 1: whole-genome ridge regression, LOCO predictions
       --bsize N (1000) --cv K (5) --h2-grid a,b,..
@@ -120,7 +123,7 @@ static std::vector<double> parse_list(const std::string& s) {
 
 Options parse_options(int argc, char** argv) {
   Options o;
-  std::set<std::string> no_arg = {"--ref-last", "--perm", "--within", "--whole", "--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
+  std::set<std::string> no_arg = {"--ref-last", "--perm", "--perm-tail", "--within", "--whole", "--assoc", "--mpheno-joint", "--step1", "--step2", "--bt",
                                   "--qt", "--full", "--help", "-h"};
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
@@ -224,10 +227,14 @@ Options parse_options(int argc, char** argv) {
       o.vc_beta_a = w[0];
       o.vc_beta_b = w[1];
     } else if (k == "--perm") o.perm = true;
+    else if (k == "--perm-tail") o.perm_tail = true;
     else if (k == "--eb") o.eb_file = v;
     else if (k == "--within") o.eb_within = true;
     else if (k == "--whole") o.eb_whole = true;
-    else if (k == "--perm-max") o.perm_max = std::atol(v.c_str());
+    else if (k == "--perm-max") {
+      o.perm_max = std::atol(v.c_str());
+      o.perm_max_set = true;
+    }
     else if (k == "--perm-batch") o.perm_batch = std::atol(v.c_str());
     else if (k == "--perm-hits") o.perm_hits = std::atol(v.c_str());
     else if (k == "--perm-dump") o.perm_dump = std::atol(v.c_str());
@@ -256,6 +263,9 @@ Options parse_options(int argc, char** argv) {
     fail("gene-based tests need --anno-file, --set-list and --mask-def");
   if (!o.eb_file.empty() && !o.perm) fail("--eb is used with --perm");
   if ((o.eb_within || o.eb_whole) && o.eb_file.empty()) fail("--within / --whole need a block file (--eb)");
+  if (o.perm_tail && !o.perm) fail("--perm-tail needs --perm");
+  if (o.perm_tail && !o.perm_max_set) o.perm_max = 10000;  // tail fit from 10,000 permutations
+  if (o.perm_tail && o.perm_max < 1000) fail("--perm-tail needs --perm-max of at least 1000");
   if (o.perm) {
     const bool gene_perm = (o.mode == Mode::Step2 && o.gene_based());
     if (o.mode != Mode::Assoc && !gene_perm)

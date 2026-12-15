@@ -131,6 +131,30 @@ moments (GPU when available); the batch is reduced automatically if N × batch w
 Output: `{out}.{pheno}.{model}.{method}.perm.tsv` with CHISQ, asymptotic P, EMP_P, NPERM, HITS.
 Not included: sign-flipping (PALM `-ise`) and variance groups (`-vg`).
 
+**Tail approximation** (`--perm-tail`). A test that reaches `--perm-max` (10,000 by default with
+this flag) with fewer than `--perm-hits` exceedances gets `TAIL_P` (and `TAIL_NEXC`): a generalised
+Pareto distribution is fitted to the largest permuted statistics (Knijnenburg et al. 2009; PALM's
+`-accel tail`, Winkler et al. 2016) by the Zhang–Stephens estimator, starting from 250 exceedances
+and dropping 10 at a time until an Anderson–Darling test (parametric bootstrap) accepts the fit.
+The shape is constrained to ξ ≥ 0: the statistics here (score χ², SKAT's Q, −log p of the
+p-valued tests) have exponential-type tails, and unconstrained negative shapes gave p-values up to
+1,000× too small. `EMP_P` is unchanged, so the exact bound (hits+1)/(nperm+1) stays alongside.
+
+Accuracy, from 10,000 permutations (one-variant score tests; reference = asymptotic p, which agreed
+with 5-million-permutation runs to within 0.09 log10 units on 13 variants):
+
+| asymptotic p | n | median log10(TAIL_P / p) | middle 50% | TAIL_P > 10× too small |
+|---|---|---|---|---|
+| 1e-5 – 1e-3 | 140 | +0.04 | −0.06 … +0.17 | 0% |
+| 1e-6 – 1e-5 | 39 | +0.27 | −0.02 … +0.67 | 0% |
+| 1e-7 – 1e-6 | 31 | +0.10 | −0.28 … +0.60 | 6% |
+| < 1e-7 | 56 | +0.8 | about ±1.5 | 5% |
+
+So treat `TAIL_P` as accurate to a factor of about 2–4 down to 1e-6 and, on average, slightly
+conservative; further out it is an order-of-magnitude estimate. When a value matters (near a
+significance threshold), raise `--perm-max` for that test: more permutations put the fitted tail
+closer to the observed statistic.
+
 **Gene-based tests** (step 2 with `--set-list`, quantitative traits) take the same options:
 
 ```bash
@@ -287,6 +311,7 @@ against REGENIE's published example output. CI runs all of them.
 | `--perm` on a null phenotype | asymptotic p | Spearman 0.96 at 10 hits |
 | `--perm` for gene tests (burden, SKAT, SKAT-O, SKATO-ACAT, ACAT-V, ACAT-O) | independent Freedman–Lane in numpy/scipy recomputing every statistic for the same 300 permutations | identical hit counts (28 rows over 4 genes) |
 | `--perm` for gene tests on a null phenotype, family blocks | asymptotic p | Spearman 0.95; 3.6% of rows below 0.05 |
+| `--perm-tail` (GPD tail p from 10,000 permutations) | asymptotic p; 5-million-permutation runs | see the accuracy table under permutation tests |
 | step-1 file layout and units | REGENIE's reader and writer (source code) | header, rows 1–23, `NA`, units as REGENIE; a file with REGENIE's column order and tabs gives identical step 2 |
 
 **Binary-trait gene tests, false-positive rates at α = 0.05 / 0.01 / 0.001** (null phenotypes,

@@ -444,5 +444,45 @@ r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name
 check("gene tests with --perm refuse binary traits", r.returncode != 0 and "quantitative traits only" in r.stderr,
       r.stderr.strip().split("\n")[-1][:100])
 
+# ---------------------------------------------------------------- --perm-tail (GPD tail p-values)
+# 15 phenotypes with 4 associated variants each (|z| 3.5-6); reference: the asymptotic score
+# p-value, which is calibrated for these normal phenotypes. Only variants that reach the
+# 10,000-permutation cap get TAIL_P.
+rng_t = np.random.default_rng(3)
+dos = np.array([PR[v] @ np.array([0, 1, 2.0]) for v in range(len(PR))])
+okv = np.where((dos.mean(1) / 2 > 0.05) & (dos.mean(1) / 2 < 0.95))[0]
+tp = ph[["FID", "IID"]].copy()
+for t in range(15):
+    y = rng_t.standard_normal(N)
+    for v in rng_t.choice(okv, 4, replace=False):
+        y += rng_t.uniform(3.5, 6.0) / np.sqrt(N) * (dos[v] - dos[v].mean()) / dos[v].std()
+    tp[f"t{t}"] = y
+tp.to_csv(f"{D}/tailph.txt", sep=" ", index=False)
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/tailph.txt", "--pheno-name", ",".join(f"t{t}" for t in range(15)),
+          *COV, "--assoc", "--method", "score", "--perm", "--perm-tail", "--eb", f"{D}/eb_multi.csv", "--out", f"{D}/tl"])
+assert r.returncode == 0, r.stderr
+tl = pd.concat([pd.read_csv(f"{D}/tl.t{t}.add.score.perm.tsv", sep="\t") for t in range(15)])
+capped = tl[(tl.HITS < 10) & (tl.NPERM == 10000)]
+fitted = tl[tl.TAIL_P.notna()]
+mid = fitted[(fitted.P > 1e-5) & (fitted.P < 1e-3)]
+lr = np.log10(mid.TAIL_P / mid.P)
+check("--perm-tail: every capped variant gets TAIL_P, no other row does; cap defaults to 10,000",
+      len(fitted) == len(capped) and len(capped) > 20 and set(fitted.index) == set(capped.index) and tl.NPERM.max() == 10000,
+      f"{len(capped)} capped, {len(fitted)} fitted")
+check("--perm-tail: tail p tracks the asymptotic p for 1e-5 < p < 1e-3",
+      len(mid) >= 10 and abs(np.median(lr)) < 0.25 and (np.abs(lr) < 1).all(),
+      f"n={len(mid)}, median log10(TAIL_P/P) {np.median(lr):+.2f}, range {lr.min():+.2f}..{lr.max():+.2f}")
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt2", *COV, "--step2",
+          "--pred", f"{D}/gp1_pred.list", *GENE, "--perm", "--perm-tail", "--perm-batch", "1000", "--out", f"{D}/gt"])
+gt = pd.read_csv(f"{D}/gt_qt2.regenie", sep=" ")
+cg = gt[(gt.HITS < 10) & (gt.NPERM > 0)]
+check("--perm-tail for gene tests: capped rows get TAIL_P below 1/NPERM",
+      r.returncode == 0 and len(cg) > 0 and cg.TAIL_P.notna().all() and (cg.TAIL_P < 1.0 / cg.NPERM).all(),
+      f"{len(cg)} capped rows, TAIL_P {cg.TAIL_P.min():.1e}..{cg.TAIL_P.max():.1e}")
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt2", *COV, "--assoc",
+          "--method", "score", "--perm-tail", "--out", f"{D}/gx"])
+check("--perm-tail without --perm is refused", r.returncode != 0 and "--perm-tail needs --perm" in r.stderr,
+      r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else "no error")
+
 print(f"\n{len(FAILS)} failure(s)" + (": " + ", ".join(FAILS) if FAILS else ""))
 sys.exit(1 if FAILS else 0)

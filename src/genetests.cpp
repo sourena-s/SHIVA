@@ -13,6 +13,7 @@
 // within the exchangeability blocks and re-residualised (Freedman-Lane), and the
 // statistic of each row is recomputed from the permuted residuals.
 #include <algorithm>
+#include <limits>
 #include <functional>
 #include <random>
 #include <cmath>
@@ -24,6 +25,7 @@
 
 #include "assoc.hpp"
 #include "perm.hpp"
+#include "permtail.hpp"
 #include "regenie.hpp"
 #include "stats.hpp"
 #include "util.hpp"
@@ -67,7 +69,15 @@ struct PermRow {
   double tobs = 0;
   long hits = 0, nperm = 0;
   bool done = false;
+  bool want_tail = false;  // --perm-tail: keep the largest permuted statistics
+  TailRec tail;
 };
+
+// Statistic oriented so that larger is more extreme (p-valued statistics: -log p).
+inline double tail_x(const PermRow& r, double t) {
+  if (r.larger) return t;
+  return -std::log(std::max(t, 1e-300));
+}
 
 // Burden mask: sparse genotype vector and the variance of its score.
 struct BurdenPerm {
@@ -161,6 +171,7 @@ struct PermUnit {
 inline void perm_step(PermRow& r, double t, long hmax) {
   if (!r.valid || r.done) return;
   ++r.nperm;
+  if (r.want_tail) r.tail.add(std::isfinite(t) ? tail_x(r, t) : std::numeric_limits<double>::infinity());
   const bool hit = r.larger ? !(t < r.tobs * (1.0 - 1e-10)) : !(t > r.tobs * (1.0 + 1e-10));
   if (hit && ++r.hits >= hmax) r.done = true;
 }
@@ -301,7 +312,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
     const std::string path = opt.out + "_" + ds.pheno_names[j] + ".regenie";
     outs[j] = std::make_unique<TsvWriter>(path);
     outs[j]->write(std::string("CHROM GENPOS ID ALLELE0 ALLELE1 A1FREQ INFO N TEST BETA SE CHISQ LOG10P EXTRA") +
-                   (perm ? " EMP_P NPERM HITS\n" : "\n"));
+                   (perm ? (opt.perm_tail ? " EMP_P NPERM HITS TAIL_P TAIL_NEXC\n" : " EMP_P NPERM HITS\n") : "\n"));
     log_msg("Writing %s", path.c_str());
   }
 
@@ -417,6 +428,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
               r.valid = Var > 1e-12 && std::isfinite(st.chi2);
               r.larger = true;
               r.tobs = st.chi2;
+              r.want_tail = opt.perm_tail;
               units[j].burden.push_back(std::move(bp));
             }
           }
@@ -714,6 +726,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
                 r.valid = std::isfinite(t);
                 r.larger = larger;
                 r.tobs = t;
+                r.want_tail = opt.perm_tail;
               };
               set_obs(r_skat, so.skat, true);
               set_obs(r_skato, so.skato, false);
@@ -766,6 +779,20 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
                     act.end());
         }
       }
+      // Tail fits for rows that reached the cap short of --perm-hits.
+      std::vector<PermRow*> need;
+      if (opt.perm_tail)
+        for (auto& su : set_units)
+          for (auto& u : su)
+            for (auto& r : u.rows)
+              if (r.valid && !r.done && r.nperm > 0) need.push_back(&r);
+      std::vector<TailFit> fits(need.size());
+#pragma omp parallel for schedule(dynamic, 1)
+      for (long t = 0; t < static_cast<long>(need.size()); ++t)
+        fits[t] = gpd_tail_pvalue(need[t]->tail, tail_x(*need[t], need[t]->tobs),
+                                  opt.seed ^ std::hash<std::string>{}(need[t]->text));
+      std::unordered_map<const PermRow*, const TailFit*> fit_of;
+      for (size_t t = 0; t < need.size(); ++t) fit_of[need[t]] = &fits[t];
       for (size_t si = 0; si < set_units.size(); ++si)
         for (const auto& u : set_units[si])
           for (const auto& r : u.rows) {
@@ -777,6 +804,13 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
               out += ' ' + fmt_g(emp) + ' ' + std::to_string(r.nperm) + ' ' + std::to_string(r.hits);
             } else {
               out += " NA 0 0";
+            }
+            if (opt.perm_tail) {
+              auto it = fit_of.find(&r);
+              if (it != fit_of.end() && it->second->ok)
+                out += ' ' + fmt_g(it->second->p) + ' ' + std::to_string(it->second->nexc);
+              else
+                out += " NA NA";
             }
             out += '\n';
             ++perm_rows;
