@@ -1,9 +1,10 @@
 # plink2_gpu
 
 **plink2_gpu is a GPU port of several widely used programs for genomic analysis**, brought together
-in a single tool. The methods are re-implemented from scratch in C++/CUDA; the credit for them
-belongs to the authors of the [original software](#original-software-and-citation). If you use this
-port in your research, please cite the original software, and the software and methods behind the
+in a single tool. The statistical models have been adapted based on published literature and implemented
+in new C++/CUDA code; the credit for them belongs to the authors of the
+[original software](#original-software-and-citation). If you use this port in your research, please cite
+the original software, and the software and methods listed under the
 [additional features](#additional-features-and-improvements), for each analysis you ran.
 
 It runs GWAS on Oxford-format imputed data (BGEN / GEN) in C++17, with optional NVIDIA GPU
@@ -33,7 +34,7 @@ It covers three families of analysis in one binary:
   Chang CC, et al. Second-generation PLINK: rising to the challenge of larger and richer datasets.
   *GigaScience* 4:7 (2015). [doi:10.1186/s13742-015-0047-8](https://doi.org/10.1186/s13742-015-0047-8)
 * **SNPTEST** (`--assoc`: tests that model genotype uncertainty):
-  [software page](https://www.chg.ox.ac.uk/~gav/snptest/) (distributed as binaries; source code not public).
+  [software page](https://www.chg.ox.ac.uk/~gav/snptest/) (distributed as compiled programs).
   Marchini J, et al. A new multipoint method for genome-wide association studies by imputation of
   genotypes. *Nature Genetics* 39:906–913 (2007). [doi:10.1038/ng2088](https://doi.org/10.1038/ng2088)
 * **REGENIE** (`--step1`, `--step2`, burden masks): [source code](https://github.com/rgcgithub/regenie).
@@ -47,52 +48,56 @@ It covers three families of analysis in one binary:
 * **ACAT** (`--vc-tests acatv,acato,skato-acat`): [source code](https://github.com/yaowuliu/ACAT).
   Liu Y, et al. ACAT: a fast and powerful p value combination method for rare-variant analysis in
   sequencing studies. *American Journal of Human Genetics* 104:410–421 (2019). [doi:10.1016/j.ajhg.2019.01.002](https://doi.org/10.1016/j.ajhg.2019.01.002)
-
-## Additional features and improvements
-
-Developed for this version, beyond porting the original programs:
-
-* **GPU acceleration** (NVIDIA CUDA) of the dense computations, with the CPU giving the same results;
-  see [What runs on the GPU](#what-runs-on-the-gpu) for what is and is not accelerated.
-* **One program and one set of inputs** (BGEN, GEN, PLINK `.bed`) for SNPTEST-style, REGENIE-style and
-  gene-based tests.
-* **Adaptive permutation p-values** for single-variant tests and for gene-based tests of quantitative
-  traits, stopping early for variants that are clearly not significant.
-* **Exchangeability blocks** for families and other related or clustered samples, following PALM's rules.
-* **Tail approximation** for very small permutation p-values, constrained to avoid p-values that are far too small.
-* **Small-sample adjustment of SKAT and SKAT-O for binary traits**, combining exact resampling of rare-variant
-  carriers with a normal approximation for everyone else.
-* **Joint test of several quantitative traits** (`--mpheno-joint`).
-* **Safer output**: models that cannot be estimated are reported as `singular` without a p-value, failed
-  fits are flagged per variant instead of stopping the run, and ambiguous `-9` phenotype codes are refused.
-
-### Software and methods used for these features
-
-* **PALM** (`--perm`, `--eb`, `--perm-tail`): [source code](https://github.com/andersonwinkler/PALM).
-  * Permutation: Winkler AM, et al. Permutation inference for the general linear model.
-    *NeuroImage* 92:381–397 (2014). [doi:10.1016/j.neuroimage.2014.01.060](https://doi.org/10.1016/j.neuroimage.2014.01.060)
-  * Exchangeability blocks (`--eb`): Winkler AM, et al. Multi-level block permutation.
-    *NeuroImage* 123:253–268 (2015). [doi:10.1016/j.neuroimage.2015.05.092](https://doi.org/10.1016/j.neuroimage.2015.05.092)
-  * Tail approximation (`--perm-tail`): Winkler AM, et al. Faster permutation inference in brain imaging.
-    *NeuroImage* 141:502–516 (2016). [doi:10.1016/j.neuroimage.2016.05.068](https://doi.org/10.1016/j.neuroimage.2016.05.068)
-* **Adaptive stopping** (`--perm`): Besag J, Clifford P. Sequential Monte Carlo p-values.
-  *Biometrika* 78:301–304 (1991). [doi:10.1093/biomet/78.2.301](https://doi.org/10.1093/biomet/78.2.301)
-* **Permutation with covariates** (`--perm`): Freedman D, Lane D. A nonstochastic interpretation of reported
-  significance levels. *Journal of Business & Economic Statistics* 1:292–298 (1983).
-  [doi:10.1080/07350015.1983.10509354](https://doi.org/10.1080/07350015.1983.10509354)
-* **Tail approximation** (`--perm-tail`), in addition to PALM:
-  * Knijnenburg TA, et al. Fewer permutations, more accurate P-values. *Bioinformatics* 25:i161–i168 (2009).
-    [doi:10.1093/bioinformatics/btp211](https://doi.org/10.1093/bioinformatics/btp211)
-  * Zhang J, Stephens MA. A new and efficient estimation method for the generalized Pareto distribution.
-    *Technometrics* 51:316–325 (2009). [doi:10.1198/tech.2009.08017](https://doi.org/10.1198/tech.2009.08017)
-* **SKAT small-sample adjustment** (`--vc-resample`): based on the method in the [SKAT package](https://github.com/leelabsg/SKAT).
-  Lee S, et al. Optimal unified approach for rare-variant association testing with application to
-  small-sample case-control whole-exome sequencing studies. *American Journal of Human Genetics* 91:224–237 (2012).
-  [doi:10.1016/j.ajhg.2012.06.007](https://doi.org/10.1016/j.ajhg.2012.06.007)
 * **SAIGE-GENE+** (variance correction in gene-based tests of binary traits; also used by REGENIE):
   [source code](https://github.com/saigegit/SAIGE). Zhou W, et al. SAIGE-GENE+ improves the efficiency and
   accuracy of set-based rare variant association tests. *Nature Genetics* 54:1466–1469 (2022).
   [doi:10.1038/s41588-022-01178-w](https://doi.org/10.1038/s41588-022-01178-w)
+
+## Additional features and improvements
+
+Developed for this version, beyond porting the original programs. The software and publications each
+feature is based on are listed under it.
+
+* **Adaptive permutation p-values** (`--perm`) for single-variant tests and for gene-based tests of
+  quantitative traits, stopping early for variants that are clearly not significant.
+  * Software: PALM ([source code](https://github.com/andersonwinkler/PALM)). Winkler AM, et al. Permutation
+    inference for the general linear model. *NeuroImage* 92:381–397 (2014).
+    [doi:10.1016/j.neuroimage.2014.01.060](https://doi.org/10.1016/j.neuroimage.2014.01.060)
+  * Early stopping: Besag J, Clifford P. Sequential Monte Carlo p-values. *Biometrika* 78:301–304 (1991).
+    [doi:10.1093/biomet/78.2.301](https://doi.org/10.1093/biomet/78.2.301)
+  * Permutation with covariates: Freedman D, Lane D. A nonstochastic interpretation of reported significance
+    levels. *Journal of Business & Economic Statistics* 1:292–298 (1983).
+    [doi:10.1080/07350015.1983.10509354](https://doi.org/10.1080/07350015.1983.10509354)
+* **Exchangeability blocks** (`--eb`) for families and other related or clustered samples.
+  * Software: PALM ([source code](https://github.com/andersonwinkler/PALM)). Winkler AM, et al. Multi-level
+    block permutation. *NeuroImage* 123:253–268 (2015).
+    [doi:10.1016/j.neuroimage.2015.05.092](https://doi.org/10.1016/j.neuroimage.2015.05.092)
+* **Tail approximation** (`--perm-tail`) for very small permutation p-values, constrained to avoid p-values
+  that are far too small.
+  * Software: PALM ([source code](https://github.com/andersonwinkler/PALM)). Winkler AM, et al. Faster
+    permutation inference in brain imaging. *NeuroImage* 141:502–516 (2016).
+    [doi:10.1016/j.neuroimage.2016.05.068](https://doi.org/10.1016/j.neuroimage.2016.05.068)
+  * Method: Knijnenburg TA, et al. Fewer permutations, more accurate P-values. *Bioinformatics* 25:i161–i168
+    (2009). [doi:10.1093/bioinformatics/btp211](https://doi.org/10.1093/bioinformatics/btp211)
+  * Fitting the tail: Zhang J, Stephens MA. A new and efficient estimation method for the generalized Pareto
+    distribution. *Technometrics* 51:316–325 (2009).
+    [doi:10.1198/tech.2009.08017](https://doi.org/10.1198/tech.2009.08017)
+* **Small-sample adjustment of SKAT and SKAT-O for binary traits** (`--vc-resample`), combining exact
+  resampling of rare-variant carriers with a normal approximation for everyone else.
+  * Software: SKAT ([source code](https://github.com/leelabsg/SKAT)). Lee S, et al. Optimal unified approach for
+    rare-variant association testing with application to small-sample case-control whole-exome sequencing
+    studies. *American Journal of Human Genetics* 91:224–237 (2012).
+    [doi:10.1016/j.ajhg.2012.06.007](https://doi.org/10.1016/j.ajhg.2012.06.007)
+* **Joint test of several quantitative traits** (`--mpheno-joint`).
+  * Method (Wilks' lambda): Wilks SS. Certain generalizations in the analysis of variance. *Biometrika*
+    24:471–494 (1932). [doi:10.1093/biomet/24.3-4.471](https://doi.org/10.1093/biomet/24.3-4.471)
+* **GPU acceleration** of the dense computations, with the CPU giving the same results; see
+  [What runs on the GPU](#what-runs-on-the-gpu) for what is and is not accelerated.
+  * Software: [NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) (cuBLAS, cuSOLVER).
+* **One program and one set of inputs** (BGEN, GEN, PLINK `.bed`) for SNPTEST-style, REGENIE-style and
+  gene-based tests.
+* **Safer output**: models that cannot be estimated are reported as `singular` without a p-value, failed
+  fits are flagged per variant instead of stopping the run, and ambiguous `-9` phenotype codes are refused.
 
 This is an independent project, not affiliated with or endorsed by the authors of these programs.
 
