@@ -1,8 +1,8 @@
-# SHIVA
+# SHIVA: Statistical Hub for Integrated Variant Analysis
 
-**SHIVA is a GPU port of several widely used programs for genomic analysis**, brought together
-in a single tool. The statistical models have been adapted based on published literature and implemented
-in new C++/CUDA code; the credit for them belongs to the authors of the
+**SHIVA (Statistical Hub for Integrated Variant Analysis) is a GPU port of several widely used programs
+for genomic analysis**, brought together in a single tool. The statistical models have been adapted based
+on published literature and implemented in new C++/CUDA code; the credit for them belongs to the authors of the
 [original software](#original-software-and-citation). If you use this port in your research, please cite
 the original software, and the software and methods listed under the
 [additional features](#additional-features-and-improvements), for each analysis you ran.
@@ -10,8 +10,10 @@ the original software, and the software and methods listed under the
 It runs GWAS on Oxford-format imputed data (BGEN / GEN) in C++17, with optional NVIDIA GPU
 acceleration (cuBLAS + CUDA kernels; built for A100 `sm_80` and H100 `sm_90`).
 
-It covers three families of analysis in one binary:
+It covers five families of analysis in one binary:
 
+* **PLINK / PLINK 2-style single-variant tests**: linear and logistic regression on allele dosages
+  (`--assoc --method expected`) or on hard calls, including PLINK `.bed` files.
 * **SNPTEST-style single-variant tests** on genotype probabilities, including the
   missing-data-likelihood methods that model imputation uncertainty directly
   (frequentist only; Bayesian tests are intentionally not included).
@@ -82,12 +84,21 @@ feature is based on are listed under it.
   * Fitting the tail: Zhang J, Stephens MA. A new and efficient estimation method for the generalized Pareto
     distribution. *Technometrics* 51:316–325 (2009).
     [doi:10.1198/tech.2009.08017](https://doi.org/10.1198/tech.2009.08017)
-* **Small-sample adjustment of SKAT and SKAT-O for binary traits** (`--vc-resample`), combining exact
-  resampling of rare-variant carriers with a normal approximation for everyone else.
+* **Extra calibration of SKAT and SKAT-O for binary traits with few cases** (`--vc-resample`), on top of the
+  SPA-based variance correction, which alone is not enough for rare variants at low case counts. It combines
+  exact resampling of rare-variant carriers with a normal approximation for everyone else.
   * Software: SKAT ([source code](https://github.com/leelabsg/SKAT)). Lee S, et al. Optimal unified approach for
     rare-variant association testing with application to small-sample case-control whole-exome sequencing
     studies. *American Journal of Human Genetics* 91:224–237 (2012).
     [doi:10.1016/j.ajhg.2012.06.007](https://doi.org/10.1016/j.ajhg.2012.06.007)
+* **Automatic fallback from SPA to Firth** in single-variant and burden tests of binary traits: when the
+  saddlepoint approximation has no solution, the Firth test is used and noted in the output, so an
+  uncorrected p-value is never reported as a corrected one.
+  * SPA: Dey R, et al. A fast and accurate algorithm to test for binary phenotypes and its application to
+    PheWAS. *American Journal of Human Genetics* 101:37–49 (2017).
+    [doi:10.1016/j.ajhg.2017.05.014](https://doi.org/10.1016/j.ajhg.2017.05.014)
+  * Firth: Firth D. Bias reduction of maximum likelihood estimates. *Biometrika* 80:27–38 (1993).
+    [doi:10.1093/biomet/80.1.27](https://doi.org/10.1093/biomet/80.1.27)
 * **Joint test of several quantitative traits** (`--mpheno-joint`).
   * Method (Wilks' lambda): Wilks SS. Certain generalizations in the analysis of variance. *Biometrika*
     24:471–494 (1932). [doi:10.1093/biomet/24.3-4.471](https://doi.org/10.1093/biomet/24.3-4.471)
