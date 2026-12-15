@@ -2,7 +2,8 @@
 
 **SHIVA (Statistical Hub for Integrated Variant Analysis) is a GPU port of several widely used programs
 for genomic analysis**, brought together in a single tool. The statistical models have been adapted based
-on published literature and implemented in new C++/CUDA code; the credit for them belongs to the authors of the
+on published literature and implemented in C++/CUDA, with some parts [ported from or modelled on existing
+code](#code-ported-from-or-modelled-on-other-software); the credit for them belongs to the authors of the
 [original software](#original-software-and-citation). If you use this port in your research, please cite
 the original software, and the software and methods listed under the
 [additional features](#additional-features-and-improvements), for each analysis you ran.
@@ -54,6 +55,17 @@ It covers five families of analysis in one binary:
   [source code](https://github.com/saigegit/SAIGE). Zhou W, et al. SAIGE-GENE+ improves the efficiency and
   accuracy of set-based rare variant association tests. *Nature Genetics* 54:1466–1469 (2022).
   [doi:10.1038/s41588-022-01178-w](https://doi.org/10.1038/s41588-022-01178-w)
+
+### Code ported from or modelled on other software
+
+* **SKAT-O** (`src/vctests.cpp`, `src/stats.cpp`): the mixture parameters of the SKAT-O null distribution and
+  the modified Liu moment matching are C++ ports of `SKAT_Optimal_Param` and `Get_Liu_Params_Mod` from the
+  [SKAT R package](https://github.com/leelabsg/SKAT) (licence: GPL, version 2 or later).
+* **Exchangeability blocks** (`src/permtree.hpp`, `src/permtree.cpp`): a separate C++ implementation written to
+  reproduce the rules in the code of [PALM](https://github.com/andersonwinkler/PALM) (`palm_takeargs.m`,
+  `palm_reindex.m`, `palm_tree.m`, `palm_permtree.m`; licence: GPL, version 3 or later).
+* **Test data**: `tests/regenie_example` contains example data and expected output from
+  [REGENIE](https://github.com/rgcgithub/regenie) (MIT licence, included there).
 
 ## Additional features and improvements
 
