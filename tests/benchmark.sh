@@ -2,7 +2,7 @@
 # Times the main analyses on a larger simulated BGEN, on CPU and (if available) GPU.
 #   tests/benchmark.sh BINARY [N_SAMPLES] [N_VARIANTS]
 set -euo pipefail
-BIN=${1:-build-cuda/plink2_gpu}
+BIN=${1:-build-cuda/shiva}
 N=${2:-100000}
 M=${3:-20000}
 D=$(mktemp -d)

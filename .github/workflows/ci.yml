@@ -15,13 +15,13 @@ jobs:
       - name: Simulate test data
         run: python3 tests/simulate.py testdata
       - name: Association reference checks
-        run: python3 tests/check_assoc.py build/plink2_gpu testdata
+        run: python3 tests/check_assoc.py build/shiva testdata
       - name: REGENIE / gene-based reference checks
-        run: python3 tests/check_regenie.py build/plink2_gpu testdata
+        run: python3 tests/check_regenie.py build/shiva testdata
       - name: Permutation / exchangeability block checks (incl. PALM reference sets)
-        run: python3 tests/check_perm.py build/plink2_gpu testdata
+        run: python3 tests/check_perm.py build/shiva testdata
       - name: Calibration with rare variants and an unbalanced binary trait
-        run: python3 tests/check_calibration.py build/plink2_gpu calibdata
+        run: python3 tests/check_calibration.py build/shiva calibdata
   cuda-compile:
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.4.1-devel-ubuntu22.04

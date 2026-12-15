@@ -21,7 +21,7 @@ struct Options {
   bool ref_last = false;  // test the first allele instead of the second
 
   // runtime
-  std::string out = "plink2_gpu";
+  std::string out = "shiva";
   std::string device = "auto";  // auto | cpu | gpu
   int threads = 0;
   size_t chunk = 0;  // variants per chunk; 0 = automatic

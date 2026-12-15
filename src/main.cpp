@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     Options opt = parse_options(argc, argv);
     set_log_file(opt.out + ".log");
     if (opt.threads > 0) omp_set_num_threads(opt.threads);
-    log_msg("plink2_gpu 0.1.0");
+    log_msg("SHIVA 0.1.0");
     {
       std::string cmd;
       for (int i = 1; i < argc; ++i) cmd += std::string(" ") + argv[i];

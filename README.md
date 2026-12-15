@@ -1,6 +1,6 @@
-# plink2_gpu
+# SHIVA
 
-**plink2_gpu is a GPU port of several widely used programs for genomic analysis**, brought together
+**SHIVA is a GPU port of several widely used programs for genomic analysis**, brought together
 in a single tool. The statistical models have been adapted based on published literature and implemented
 in new C++/CUDA code; the credit for them belongs to the authors of the
 [original software](#original-software-and-citation). If you use this port in your research, please cite
@@ -143,7 +143,7 @@ with `--bt` / `--qt`); a trait with values 0/1/2 needs `--bt` to be read as PLIN
 ## SNPTEST-style association (`--assoc`)
 
 ```bash
-plink2_gpu --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi,t2d \
+shiva --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi,t2d \
   --covar cov.txt --covar-name age,sex,PC1-PC10 --assoc --method score --model add,gen --out res
 ```
 
@@ -170,7 +170,7 @@ genotype parameter, `TEST` (WALD / SCORE / LRT), χ², df, P, −log10 P, and a 
 ### Adaptive permutation with exchangeability blocks (`--perm`)
 
 ```bash
-plink2_gpu --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi \
+shiva --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi \
   --covar cov.txt --covar-name age,sex,PC1-PC10 --assoc --method expected \
   --perm --eb eb.csv --perm-batch 1000 --perm-max 1000000 --perm-hits 10 --out res
 ```
@@ -240,7 +240,7 @@ closer to the observed statistic.
 **Gene-based tests** (step 2 with `--set-list`, quantitative traits) take the same options:
 
 ```bash
-plink2_gpu --bgen exome.bgen --sample exome.sample --pheno ph.txt --pheno-name bmi \
+shiva --bgen exome.bgen --sample exome.sample --pheno ph.txt --pheno-name bmi \
   --covar cov.txt --covar-name age,sex,PC1-PC10 --step2 --pred s1_pred.list \
   --anno-file anno.txt --set-list sets.txt --mask-def masks.txt --vc-tests skat,skato,acatv,acato \
   --perm --eb eb.csv --perm-max 1000000 --out gene
@@ -265,10 +265,10 @@ the expected encoding, Wilks' Λ with Bartlett's χ² approximation (df = traits
 
 ```bash
 # Step 1: whole-genome ridge regression -> LOCO predictions
-plink2_gpu --bed common --pheno ph.txt --pheno-name bmi,t2d --covar cov.txt --covar-name age,sex,PC1-PC10 \
+shiva --bed common --pheno ph.txt --pheno-name bmi,t2d --covar cov.txt --covar-name age,sex,PC1-PC10 \
   --step1 --bsize 1000 --cv 5 --out s1
 # Step 2: single-variant tests
-plink2_gpu --bgen imputed.bgen --sample imputed.sample --pheno ph.txt --pheno-name bmi,t2d \
+shiva --bgen imputed.bgen --sample imputed.sample --pheno ph.txt --pheno-name bmi,t2d \
   --covar cov.txt --covar-name age,sex,PC1-PC10 --step2 --pred s1_pred.list --bt-correction spa --out s2
 ```
 
@@ -294,7 +294,7 @@ plink2_gpu --bgen imputed.bgen --sample imputed.sample --pheno ph.txt --pheno-na
 ## Gene-based tests (step 2 with masks)
 
 ```bash
-plink2_gpu --bgen exome.bgen --sample exome.sample --pheno ph.txt --pheno-name bmi \
+shiva --bgen exome.bgen --sample exome.sample --pheno ph.txt --pheno-name bmi \
   --covar cov.txt --covar-name age,sex,PC1-PC10 --step2 --pred s1_pred.list \
   --anno-file anno.txt --set-list sets.txt --mask-def masks.txt --aaf-bins 0.001,0.01 \
   --build-mask max --vc-tests skat,skato,skato-acat,acatv,acato --vc-maxAAF 0.01 --out gene
@@ -361,7 +361,7 @@ independent of the sample size). With 20,000 permutations (+37 s on one thread) 
 went to drawing the permutations; these are now drawn in parallel (one random stream per
 permutation, so results do not depend on the thread count: 52 s → 34 s on two cores). The
 re-residualisation, the one dense product, is on the GPU already.
-Run `tests/benchmark.sh build-cuda/plink2_gpu 200000 20000` for CPU-vs-GPU timings on your hardware.
+Run `tests/benchmark.sh build-cuda/shiva 200000 20000` for CPU-vs-GPU timings on your hardware.
 
 ## Validation
 
@@ -416,11 +416,11 @@ integration over mixture distributions.
 
 ```bash
 python3 tests/simulate.py testdata
-python3 tests/check_assoc.py       build/plink2_gpu testdata
-python3 tests/check_regenie.py     build/plink2_gpu testdata
-python3 tests/check_perm.py        build/plink2_gpu testdata
-python3 tests/check_calibration.py build/plink2_gpu calibdata
-tests/gpu_parity.sh build-cuda/plink2_gpu        # on a GPU machine
+python3 tests/check_assoc.py       build/shiva testdata
+python3 tests/check_regenie.py     build/shiva testdata
+python3 tests/check_perm.py        build/shiva testdata
+python3 tests/check_calibration.py build/shiva calibdata
+tests/gpu_parity.sh build-cuda/shiva        # on a GPU machine
 ```
 
 `tests/palm_fixtures/make_fixtures.m` regenerates the PALM reference sets (Octave/MATLAB + PALM).

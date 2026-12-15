@@ -32,7 +32,7 @@ const char* model_name(GeneticModel m) {
 }
 
 void print_usage() {
-  fprintf(stderr, R"(plink2_gpu 0.1.0 - GWAS on Oxford BGEN/GEN data with optional NVIDIA GPU acceleration
+  fprintf(stderr, R"(SHIVA 0.1.0 - GWAS on Oxford BGEN/GEN data with optional NVIDIA GPU acceleration
 
 Genotype input (one of):
   --bgen FILE [--sample FILE]   BGEN v1.1/v1.2/v1.3 (none/zlib/zstd)

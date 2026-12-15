@@ -4,9 +4,9 @@
 # CUDA-enabled build:
 #
 #   cmake -S . -B build-cuda -DPG_CUDA=ON && cmake --build build-cuda -j
-#   tests/gpu_parity.sh build-cuda/plink2_gpu
+#   tests/gpu_parity.sh build-cuda/shiva
 set -euo pipefail
-BIN=${1:-build-cuda/plink2_gpu}
+BIN=${1:-build-cuda/shiva}
 DEV2=${PARITY_DEVICE:-gpu}  # set PARITY_DEVICE=cpu to dry-run the script without a GPU
 HERE=$(cd "$(dirname "$0")" && pwd)
 D=$(mktemp -d)
