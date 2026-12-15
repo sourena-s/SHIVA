@@ -74,6 +74,8 @@ Analysis (choose one):
       Gene-based: --anno-file F --set-list F --mask-def F [--aaf-bins a,b,..]
                   [--build-mask max|sum|comphet] [--vc-tests skat,skato,skato-acat,acatv,acato]
                   [--vc-maxAAF X (0.01)] [--vc-weights a,b (1,25)] [--ultra-rare-mac M (10)]
+                  [--vc-resample B (10000)]  binary traits: draws for the SKAT/SKAT-O
+                                            small-sample adjustment (0 = variance correction only)
                   (--aaf-bins default: 0.01; add 1 for a mask of all annotated variants)
                   [--perm [--eb FILE] ...]  adaptive permutation p-values for every gene test
                                             (quantitative traits; options as for --assoc --perm)
@@ -230,6 +232,10 @@ Options parse_options(int argc, char** argv) {
     else if (k == "--perm-hits") o.perm_hits = std::atol(v.c_str());
     else if (k == "--perm-dump") o.perm_dump = std::atol(v.c_str());
     else if (k == "--ultra-rare-mac") o.ultra_rare_mac = std::atof(v.c_str());
+    else if (k == "--vc-resample") {
+      o.vc_resample = std::atol(v.c_str());
+      if (o.vc_resample != 0 && o.vc_resample < 1000) fail("--vc-resample needs 0 or at least 1000 draws");
+    }
     else fail("unknown option " + k + " (see --help)");
   }
   const int ngeno = !o.bgen.empty() + !o.gen.empty() + !o.bed.empty();

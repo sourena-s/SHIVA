@@ -258,10 +258,9 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
         Mat PR(N, B);
         for (long batch = 0; !act.empty() && batch * B < opt.perm_max; ++batch) {
           const long Bcur = std::min<long>(B, opt.perm_max - batch * B);
-          auto rng = perm_batch_rng(opt.seed, j, batch);
           DMat Rv = dsub(Rd.m(), 0, N, 0, B);
           Vec rrb;
-          permuted_residuals(be, pp, pp.r, pp.rr, pp.CtC_chol, rng, B, PR, Rv, Td, rrb);
+          permuted_residuals(be, pp, pp.r, pp.rr, pp.CtC_chol, opt.seed, j, batch, B, PR, Rv, Td, rrb);
           if (score) {
             DMat R2 = dsub(Rd.m(), 0, N, B, B);
             be.square(Rv, R2);

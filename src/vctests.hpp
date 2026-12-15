@@ -11,6 +11,19 @@
 namespace pg {
 
 double skat_pvalue(const Vec& Us, const Mat& Phi);
+
+// Small-sample adjustment for binary traits (Lee, Emond et al. 2012, as in the SKAT
+// package): Usim (m x B) holds B draws of the weighted score vector under the null,
+// with the exact Bernoulli distribution of the outcomes. A statistic's null distribution
+// is a chi-square matched to its exact mean and to the variance and excess kurtosis of
+// its resampled values.
+struct AdjChi {
+  double mu = 0, var = 0, df = 1;
+  double sf(double q) const;
+  double isf(double p) const;
+};
+AdjChi adj_chi(double mean, const std::vector<double>& qsim);
+double skat_pvalue_adj(const Vec& Us, const Mat& Phi, const Mat& Usim);
 double burden_pvalue(const Vec& Us, const Mat& Phi);  // (1'Us)^2 / (1'Phi 1) ~ chi2_1
 
 struct SkatoResult {
@@ -18,7 +31,7 @@ struct SkatoResult {
   std::vector<double> rho, p_rho;  // per-rho p-values
 };
 // SKAT-O over the SKAT package's "optimal.adj" grid (Lee et al. 2012).
-SkatoResult skato(const Vec& Us, const Mat& Phi);
+SkatoResult skato(const Vec& Us, const Mat& Phi, const Mat* Usim = nullptr);
 
 // Three-moment chi-square approximation of a chi-square mixture. Cheap and monotone in
 // q: used as a fixed transformation of the statistics inside permutation tests.

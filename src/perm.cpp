@@ -54,9 +54,10 @@ PermPheno make_perm_pheno(const Options& opt, const PermDesign& pd, const Datase
   return pp;
 }
 
-std::mt19937_64 perm_batch_rng(uint64_t seed, size_t pheno, long batch) {
+std::mt19937_64 perm_rng(uint64_t seed, size_t pheno, long batch, long b) {
   std::seed_seq ss{static_cast<uint32_t>(seed), static_cast<uint32_t>(seed >> 32),
-                   static_cast<uint32_t>(pheno), static_cast<uint32_t>(batch), 0x9e3779b9u};
+                   static_cast<uint32_t>(pheno), static_cast<uint32_t>(batch),
+                   static_cast<uint32_t>(b), 0x9e3779b9u};
   return std::mt19937_64(ss);
 }
 
@@ -79,9 +80,9 @@ void dump_permutations(const Options& opt, const Dataset& ds, const PermPheno& p
   std::ostringstream os;
   for (size_t t = 0; t < pp.n; ++t) os << (t ? " " : "") << ds.iid[pp.rows[t]];
   os << '\n';
-  auto rng = perm_batch_rng(opt.seed, pheno_index, 0);
   std::vector<uint32_t> perm;
   for (long b = 0; b < opt.perm_dump; ++b) {
+    auto rng = perm_rng(opt.seed, pheno_index, 0, b);
     pp.tree.draw(rng, perm);
     for (size_t t = 0; t < pp.n; ++t) os << (t ? " " : "") << perm[t];
     os << '\n';
@@ -92,16 +93,22 @@ void dump_permutations(const Options& opt, const Dataset& ds, const PermPheno& p
 }
 
 void permuted_residuals(Backend& be, const PermPheno& pp, const Vec& r, double rr,
-                        const Mat& CtC_chol, std::mt19937_64& rng, long B, Mat& PR, DMat Rv,
+                        const Mat& CtC_chol, uint64_t seed, size_t pheno, long batch, long B, Mat& PR, DMat Rv,
                         DBuf& Td, Vec& rrb) {
   const size_t N = r.size(), p = CtC_chol.r;
   if (PR.r != N || PR.c != static_cast<size_t>(B)) PR.resize(N, B);
-  std::fill(PR.v.begin(), PR.v.end(), 0.0);
-  std::vector<uint32_t> perm;
-  for (long b = 0; b < B; ++b) {
-    pp.tree.draw(rng, perm);
-    double* col = PR.col(b);
-    for (size_t t = 0; t < pp.n; ++t) col[pp.rows[t]] = r[pp.rows[perm[t]]];
+#pragma omp parallel for schedule(static)
+  for (long b = 0; b < B; ++b) std::fill(PR.col(b), PR.col(b) + N, 0.0);
+#pragma omp parallel
+  {
+    std::vector<uint32_t> perm;
+#pragma omp for schedule(dynamic, 4)
+    for (long b = 0; b < B; ++b) {
+      auto rng = perm_rng(seed, pheno, batch, b);
+      pp.tree.draw(rng, perm);
+      double* col = PR.col(b);
+      for (size_t t = 0; t < pp.n; ++t) col[pp.rows[t]] = r[pp.rows[perm[t]]];
+    }
   }
   // r* = H P r; ||P r||^2 = ||r||^2 within the mask.
   be.upload(Rv, PR.data());

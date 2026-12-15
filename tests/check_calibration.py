@@ -68,11 +68,14 @@ check("uncorrected ACAT-V is inflated here (the problem exists)", u["ADD-ACATV"]
 check("burden masks are calibrated (SPA)", c["ADD"][2] < 0.016 and c["ADD"][3] < 0.003, fmt(c["ADD"]))
 check("ACAT-V is calibrated after correction", c["ADD-ACATV"][2] < 0.016 and c["ADD-ACATV"][3] < 0.003, fmt(c["ADD-ACATV"]))
 check("ACAT-O is calibrated after correction", c["ADD-ACATO"][2] < 0.018 and c["ADD-ACATO"][3] < 0.004, fmt(c["ADD-ACATO"]))
-# SKAT/SKAT-O keep a mild excess at this extreme imbalance (see README); guard against regressions.
-check("SKAT false-positive rate bounded after correction", c["ADD-SKAT"][2] < 0.018 and c["ADD-SKAT"][3] < 0.005,
+check("SKAT is calibrated (resampling small-sample adjustment)", c["ADD-SKAT"][2] < 0.016 and c["ADD-SKAT"][3] < 0.003,
       fmt(c["ADD-SKAT"]) + f"   (uncorrected: {fmt(u['ADD-SKAT'])})")
-check("SKAT-O false-positive rate bounded after correction", c["ADD-SKATO"][2] < 0.018 and c["ADD-SKATO"][3] < 0.005,
+check("SKAT-O is calibrated (resampling small-sample adjustment)", c["ADD-SKATO"][2] < 0.016 and c["ADD-SKATO"][3] < 0.003,
       fmt(c["ADD-SKATO"]) + f"   (uncorrected: {fmt(u['ADD-SKATO'])})")
+run(["--pheno-name", BT, *GENE, "--vc-resample", "0", "--out", f"{D}/g_rg"])
+g = rates("g_rg")
+check("variance-only correction (--vc-resample 0) leaves SKAT inflated here (why the adjustment exists)",
+      g["ADD-SKAT"][2] > c["ADD-SKAT"][2], fmt(g["ADD-SKAT"]))
 
 # ---- quantitative trait on the same variants
 run(["--pheno-name", "q0", *GENE, "--out", f"{D}/g_q"])

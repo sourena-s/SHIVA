@@ -13,6 +13,8 @@
 // within the exchangeability blocks and re-residualised (Freedman-Lane), and the
 // statistic of each row is recomputed from the permuted residuals.
 #include <algorithm>
+#include <functional>
+#include <random>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -538,6 +540,90 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
               for (size_t c1 = 0; c1 < m; ++c1)
                 for (size_t c2 = 0; c2 < m; ++c2) Kc(c1, c2) = dsc[c1] * K(c1, c2) * dsc[c2];
             }
+            // Binary traits, SKAT / SKAT-O: resampling small-sample adjustment. Draws of the
+            // score vector: exact Bernoulli outcomes for the carriers of variants whose
+            // score is far from normal (expected outcome variance over carriers < 30),
+            // and a normal vector with the remaining covariance for everyone else.
+            const bool use_adj = bt_fix && opt.vc_resample > 0;
+            Mat Usim0;
+            bool have_sim = false;
+            if (use_adj) {
+              std::vector<uint8_t> nonnorm(m, 0);
+              for (size_t c = 0; c < m; ++c) {
+                double ev = 0;
+                for (size_t t = 0; t < vv[c]->idx.size(); ++t) {
+                  const uint32_t i = vv[c]->idx[t];
+                  if (nul.mask[i]) ev += nul.v[i];
+                }
+                nonnorm[c] = ev < 30.0;
+              }
+              std::vector<uint32_t> R;
+              for (size_t t = 0; t < trip.size(); ++t) {
+                const uint32_t i = std::get<0>(trip[t]);
+                if (nul.mask[i] && nonnorm[std::get<1>(trip[t])] && (R.empty() || R.back() != i)) R.push_back(i);
+              }
+              if (!R.empty()) {
+                const size_t nR = R.size(), B = static_cast<size_t>(opt.vc_resample);
+                Mat Gt(nR, m);
+                for (size_t a2 = 0; a2 < nR; ++a2)
+                  for (size_t c = 0; c < m; ++c) {
+                    double acc = 0;
+                    for (size_t cc = 0; cc < p; ++cc) acc += ds.C(R[a2], cc) * X(cc, c);
+                    Gt(a2, c) = -acc;
+                  }
+                {
+                  size_t a2 = 0;
+                  for (size_t t = 0; t < trip.size(); ++t) {
+                    const uint32_t i = std::get<0>(trip[t]);
+                    while (a2 < nR && R[a2] < i) ++a2;
+                    if (a2 < nR && R[a2] == i) Gt(a2, std::get<1>(trip[t])) += std::get<2>(trip[t]);
+                  }
+                }
+                Mat Kr = K;  // covariance of the scores of all other samples
+                for (size_t a2 = 0; a2 < nR; ++a2) {
+                  const double vi = nul.v[R[a2]];
+                  for (size_t c1 = 0; c1 < m; ++c1)
+                    for (size_t c2 = 0; c2 < m; ++c2) Kr(c1, c2) -= vi * Gt(a2, c1) * Gt(a2, c2);
+                }
+                Vec ev;
+                Mat V;
+                sym_eig(Kr, ev, V);
+                for (size_t c = 0; c < m; ++c) {
+                  const double sq = std::sqrt(std::max(0.0, ev[c]));
+                  for (size_t c1 = 0; c1 < m; ++c1) V(c1, c) *= sq;
+                }
+                std::mt19937_64 rng(opt.seed * 0x9E3779B97F4A7C15ULL ^ std::hash<std::string>{}(id) ^ (j * 0xBF58476D1CE4E5B9ULL));
+                std::uniform_real_distribution<double> unif(0.0, 1.0);
+                std::normal_distribution<double> nrm(0.0, 1.0);
+                Usim0.resize(m, B);
+                Vec z(m);
+                for (size_t b = 0; b < B; ++b) {
+                  for (size_t a2 = 0; a2 < nR; ++a2) {
+                    const double mu = nul.mu[R[a2]];
+                    const double e = (unif(rng) < mu ? 1.0 : 0.0) - mu;
+                    for (size_t c = 0; c < m; ++c) Usim0(c, b) += Gt(a2, c) * e;
+                  }
+                  for (size_t c = 0; c < m; ++c) z[c] = nrm(rng);
+                  for (size_t c1 = 0; c1 < m; ++c1) {
+                    double acc = 0;
+                    for (size_t c = 0; c < m; ++c) acc += V(c1, c) * z[c];
+                    Usim0(c1, b) += acc;
+                  }
+                }
+                have_sim = true;
+              }
+            }
+            // Uncorrected kernel and weighted draws, for the adjusted SKAT / SKAT-O.
+            auto raw_kernel = [&](const Vec& w, Mat& PhiR, Mat& Sim) {
+              PhiR.resize(m, m);
+              for (size_t c1 = 0; c1 < m; ++c1)
+                for (size_t c2 = 0; c2 < m; ++c2) PhiR(c1, c2) = w[c1] * K(c1, c2) * w[c2];
+              if (have_sim) {
+                Sim = Usim0;
+                for (size_t b = 0; b < Sim.c; ++b)
+                  for (size_t c = 0; c < m; ++c) Sim(c, b) *= w[c];
+              }
+            };
             auto weighted = [&](double wa, double wb, Vec& w, Vec& Us, Mat& Phi) {
               w.resize(m);
               for (size_t c = 0; c < m; ++c) w[c] = beta_pdf(maf[c], wa, wb);
@@ -574,10 +660,19 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
               return add_row(j, os.str());
             };
             int r_skat = -1, r_skato = -1, r_skato_acat = -1, r_acatv = -1, r_acato = -1;
-            const double p_skat = skat_pvalue(Us, Phi);
+            Mat PhiR, PhiR11, Sim, Sim11;
+            if (use_adj) {
+              raw_kernel(w_ab, PhiR, Sim);
+              raw_kernel(w_11, PhiR11, Sim11);
+            }
+            auto skat_p = [&](const Vec& u, const Mat& Ph, const Mat& PhR, const Mat& Sm) {
+              if (!use_adj) return skat_pvalue(u, Ph);
+              return have_sim ? skat_pvalue_adj(u, PhR, Sm) : skat_pvalue(u, PhR);
+            };
+            const double p_skat = skat_p(Us, Phi, PhiR, Sim);
             if (has("skat")) r_skat = emit("ADD-SKAT", p_skat);
             if (has("skato") || has("skato-acat")) {
-              SkatoResult so = skato(Us, Phi);
+              SkatoResult so = !use_adj ? skato(Us, Phi) : skato(Us, PhiR, have_sim ? &Sim : nullptr);
               if (has("skato")) r_skato = emit("ADD-SKATO", so.p_skato);
               if (has("skato-acat")) r_skato_acat = emit("ADD-SKATO-ACAT", acat(so.p_rho));
             }
@@ -585,7 +680,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
             if (has("acatv")) r_acatv = emit("ADD-ACATV", p_acatv);
             if (has("acato")) {
               const double p_b = burden_pvalue(Us, Phi), p_b11 = burden_pvalue(Us11, Phi11);
-              const double p_s11 = skat_pvalue(Us11, Phi11);
+              const double p_s11 = skat_p(Us11, Phi11, PhiR11, Sim11);
               const double p_a11 = acatv(Uz, Kc, maf, 1.0, 1.0);
               r_acato = emit("ADD-ACATO", acat({p_b, p_b11, p_skat, p_s11, p_acatv, p_a11}));
             }
@@ -655,8 +750,7 @@ void run_genetests(const Options& opt, GenoSource& geno, Dataset& ds, Backend& b
         Vec rrb, s2b(PB);
         for (long batch = 0; !act.empty() && batch * PB < opt.perm_max; ++batch) {
           const long Bcur = std::min<long>(PB, opt.perm_max - batch * PB);
-          auto rng = perm_batch_rng(opt.seed, j, batch);
-          permuted_residuals(be, perm_pheno[j], nul.r, rr, nul.CtVC_chol, rng, PB, PR, Rd.m(), Td, rrb);
+          permuted_residuals(be, perm_pheno[j], nul.r, rr, nul.CtVC_chol, opt.seed, j, batch, PB, PR, Rd.m(), Td, rrb);
           be.download(Rd.m(), PR.data());
 #pragma omp parallel for schedule(static)
           for (long i = 0; i < static_cast<long>(N); ++i) {

@@ -210,10 +210,23 @@ Files use REGENIE's formats (`variant gene annotation`; `gene chrom pos v1,v2,�
   * `acatv` — ACAT-V: Cauchy combination of the single-variant tests;
   * `acato` — ACAT of burden, SKAT and ACAT-V under Beta(1,1) and Beta(a,b) weights.
 * **Binary traits**: uncorrected score statistics are badly miscalibrated for rare variants with
-  unbalanced case/control counts. As in REGENIE and SAIGE-GENE+, each variant whose score test has
-  p < `--pthresh` gets its score variance replaced by the one implied by its SPA/Firth-corrected
-  test (correlations kept), and the kernel is scaled up further if its burden test would be more
-  significant than the corrected burden test. `--bt-correction none` switches this off.
+  unbalanced case/control counts.
+  * Burden and ACAT-V: as in REGENIE and SAIGE-GENE+, each variant whose score test has
+    p < `--pthresh` gets its score variance replaced by the one implied by its SPA/Firth-corrected
+    test (correlations kept), and the kernel is scaled up further if its burden test would be more
+    significant than the corrected burden test.
+  * SKAT and SKAT-O: that variance correction is not enough (with under one expected case among
+    a variant's carriers, SKAT's statistic has 1.4× the variance and far heavier tails than the
+    χ² mixture). They use a resampling small-sample adjustment in the spirit of the SKAT
+    package's: `--vc-resample` (default 10,000) null draws of the score vector, with exact
+    Bernoulli outcomes for the carriers of variants whose expected outcome variance over carriers
+    is below 30 and a normal vector with the exact remaining covariance for everyone else. SKAT's
+    p-value comes from a χ² matched to the exact mean and the resampled variance and kurtosis;
+    each SKAT-O ρ the same way, and the SKAT-O p-value from the resampled distribution of the
+    minimum over ρ (below 50 draws, pmin × the ratio P(min ≤ t)/t taken where 50 draws reach).
+    `--vc-resample 0` gives the variance correction only. Genes without such variants use the
+    plain mixture.
+  * `--bt-correction none` switches all of this off.
 
 Gene sets run in parallel across threads; rare-variant genotypes are held sparsely.
 
@@ -238,8 +251,9 @@ more arithmetic at 100,000 samples). Timings on 100,000 samples, 300 genes, 3,00
 MAC 2–39, one CPU thread: 13.7 s in total, of which 4.3 s reading the phenotype and step-1 files,
 1.1 s reading the genotypes and testing the burden masks, and 8.3 s in the variance-component
 tests, nearly all of it evaluating mixture-of-χ² p-values (scalar numerical integration per gene,
-independent of the sample size). With 20,000 permutations (+37 s) about 60% goes to drawing the
-permutations and building the permuted residuals and about 20% to the gene statistics; the
+independent of the sample size). With 20,000 permutations (+37 s on one thread) most of the time
+went to drawing the permutations; these are now drawn in parallel (one random stream per
+permutation, so results do not depend on the thread count: 52 s → 34 s on two cores). The
 re-residualisation, the one dense product, is on the GPU already.
 Run `tests/benchmark.sh build-cuda/plink2_gpu 200000 20000` for CPU-vs-GPU timings on your hardware.
 
@@ -266,13 +280,32 @@ against REGENIE's published example output. CI runs all of them.
 | SKAT-O | fully simulated SKAT-O (no shared code) and a port of the SKAT R algorithm | within MC error (e.g. 0.0935 vs 0.0933) |
 | gene tests on a null quantitative phenotype | KS test of uniformity | p = 0.65 |
 | rare variants (MAC 2–39), binary trait with 3.6% cases: single-variant | false-positive rate at α = 0.001 over 30,000 tests | SPA 0.0010, Firth 0.0009 (uncorrected: 0.0075) |
-| same, gene-based (3,000 tests) at α = 0.01 / 0.001 | false-positive rates | burden 0.011 / 0.002; ACAT-V 0.009 / 0.001; ACAT-O 0.011 / 0.003; SKAT 0.014 / 0.003; SKAT-O 0.012 / 0.003 (uncorrected ACAT-V: 0.047 / 0.015) |
+| same, gene-based (3,000 tests, CI) at α = 0.01 / 0.001 | false-positive rates | burden 0.011 / 0.002; ACAT-V 0.009 / 0.001; ACAT-O 0.009 / 0.002; SKAT 0.008 / 0.002; SKAT-O 0.008 / 0.001 (uncorrected ACAT-V: 0.047 / 0.015) |
+| gene-based, binary traits, 5 scenarios (below) | false-positive rates | all tests calibrated with the resampling adjustment |
 | **`--perm` block trees vs PALM itself** | every permutation PALM enumerates for 9 designs (within, whole, both, multi-level, `hcp2blocks`-style families, scrambled rows, label-order cases) | identical permutation sets, uniform draws |
 | `--perm` statistics (expected, score) | independent Freedman–Lane in numpy with the same permutations | identical hit counts |
 | `--perm` on a null phenotype | asymptotic p | Spearman 0.96 at 10 hits |
 | `--perm` for gene tests (burden, SKAT, SKAT-O, SKATO-ACAT, ACAT-V, ACAT-O) | independent Freedman–Lane in numpy/scipy recomputing every statistic for the same 300 permutations | identical hit counts (28 rows over 4 genes) |
 | `--perm` for gene tests on a null phenotype, family blocks | asymptotic p | Spearman 0.95; 3.6% of rows below 0.05 |
 | step-1 file layout and units | REGENIE's reader and writer (source code) | header, rows 1–23, `NA`, units as REGENIE; a file with REGENIE's column order and tabs gives identical step 2 |
+
+**Binary-trait gene tests, false-positive rates at α = 0.05 / 0.01 / 0.001** (null phenotypes,
+genes of 10 variants with MAC 2–39, Beta(1,25) weights, `--vc-maxAAF 0.01`; 30,000 tests per
+scenario except 9,000 at N = 20,000; one standard error at 0.001 is 0.00018 for 30,000 tests).
+"Variance only" is `--vc-resample 0`, i.e. the previous behaviour.
+
+| Scenario | SKAT, adjusted | SKAT, variance only | SKAT-O, adjusted | SKAT-O, variance only | ACAT-O, adjusted |
+|---|---|---|---|---|---|
+| N 6,000, 3% cases | .049 / .010 / .0011 | .064 / .019 / .0032 | .051 / .010 / .0015 | .055 / .016 / .0030 | .050 / .011 / .0014 |
+| N 6,000, 1% cases | .051 / .010 / .0012 | .077 / .027 / .0048 | .051 / .011 / .0013 | .064 / .022 / .0039 | .053 / .011 / .0010 |
+| N 2,000, 10% cases | .045 / .009 / .0012 | .050 / .012 / .0017 | .047 / .010 / .0012 | .049 / .011 / .0013 | .049 / .009 / .0011 |
+| N 20,000, 1% cases | .054 / .009 / .0010 | .077 / .030 / .0047 | .056 / .010 / .0011 | .067 / .022 / .0039 | .055 / .011 / .0008 |
+| N 6,000, 30% cases | .049 / .009 / .0009 | .049 / .009 / .0008 | .050 / .010 / .0009 | .049 / .009 / .0008 | .054 / .010 / .0010 |
+
+Burden and ACAT-V (unchanged by the adjustment) were calibrated in all five scenarios
+(at 0.001: 0.0008–0.0014). The adjusted run took 270–315 s per 30,000 tests on two cores, less
+than the variance-only run (375–457 s), because the resampled SKAT-O replaces the numerical
+integration over mixture distributions.
 
 ```bash
 python3 tests/simulate.py testdata
@@ -292,17 +325,10 @@ tests/gpu_parity.sh build-cuda/plink2_gpu        # on a GPU machine
   compared through its published example output only (step 2 single-variant tests; that example has
   one chromosome, so it does not exercise step 1). Step 1, the gene-based tests and the SNPTEST
   methods rest on independent re-implementations and simulation.
-* SKAT and SKAT-O for **binary traits with extreme imbalance and very rare variants** stay mildly
-  anti-conservative after correction (3.6% cases, MAC < 40: about 1.4× the nominal rate at 0.01 and
-  3× at 0.001; calibrated at 10% cases). Burden, ACAT-V and single-variant tests are calibrated.
-  Cause (measured on that simulation): SKAT's Q is a sum of squared scores, and with well under
-  one expected case among a variant's carriers those scores are far from normal. Q has the right
-  mean, but 1.4× the variance and an excess kurtosis of about 7 against 2 for the χ² mixture it is
-  compared with. The correction used here (REGENIE's) rescales each variant's variance from its
-  SPA/Firth test, which repairs single-variant tails but not the fourth moments that drive Q.
-  Matching the variance and kurtosis of Q by resampling the outcomes (the small-sample adjustment
-  of the SKAT package) gave 0.045 / 0.008 / 0.002 at 0.05 / 0.01 / 0.001 in a prototype; it is
-  not implemented.
+* The binary-trait calibration simulations use unrelated samples, 10 variants per gene with
+  MAC 2–39 and null phenotypes; they say nothing about power. The adjusted SKAT-O p-value below
+  about 50/`--vc-resample` rests on extrapolating P(min ≤ t)/t, which is tested only down to
+  α = 0.001.
 * Step 1 differs from REGENIE in details (out-of-fold level-1 predictions for LOCO, logistic-null
   residuals at level 0), so predictions from the two tools are close but not equal; the files are
   interchangeable (see above). With missing phenotype values, REGENIE residualises on the

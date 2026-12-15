@@ -36,7 +36,9 @@ PermPheno make_perm_pheno(const Options& opt, const PermDesign& pd, const Datase
                           Backend& be);
 
 // The same permutations are used everywhere for a given (seed, phenotype, batch).
-std::mt19937_64 perm_batch_rng(uint64_t seed, size_t pheno, long batch);
+// Random stream of permutation b of a batch: each permutation has its own stream, so
+// batches are drawn in parallel and the result does not depend on the thread count.
+std::mt19937_64 perm_rng(uint64_t seed, size_t pheno, long batch, long b);
 // --perm-batch after the memory cap; `copies` N x B double matrices are held at once.
 long perm_batch_size(const Options& opt, size_t N, int copies);
 // --perm-dump: writes the first permutations of a phenotype to {out}.perms.txt.
@@ -48,7 +50,7 @@ void dump_permutations(const Options& opt, const Dataset& ds, const PermPheno& p
 // covariates. Column b of Rv (N x B, on the backend) becomes H P_b r and rrb[b] its
 // sum of squares. PR (N x B, host) and Td (p x B, backend) are scratch space.
 void permuted_residuals(Backend& be, const PermPheno& pp, const Vec& r, double rr,
-                        const Mat& CtC_chol, std::mt19937_64& rng, long B, Mat& PR, DMat Rv,
+                        const Mat& CtC_chol, uint64_t seed, size_t pheno, long batch, long B, Mat& PR, DMat Rv,
                         DBuf& Td, Vec& rrb);
 
 }  // namespace pg

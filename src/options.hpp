@@ -59,6 +59,9 @@ struct Options {
   double vc_max_aaf = 0.01;
   double vc_beta_a = 1.0, vc_beta_b = 25.0;
   double ultra_rare_mac = 10.0;
+  // Binary traits, SKAT / SKAT-O: resampling small-sample adjustment (B draws; 0 = use the
+  // REGENIE-style variance correction instead).
+  long vc_resample = 10000;
 
   // adaptive permutation (PALM-style exchangeability blocks)
   bool perm = false;

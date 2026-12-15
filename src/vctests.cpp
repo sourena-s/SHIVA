@@ -14,6 +14,50 @@ double skat_pvalue(const Vec& Us, const Mat& Phi) {
   return mixchisq_sf(Q, lam);
 }
 
+double AdjChi::sf(double q) const {
+  if (!(var > 0)) return 1.0;
+  const double x = (q - mu) / std::sqrt(var) * std::sqrt(2 * df) + df;
+  return x > 0 ? chi2_sf(x, df) : 1.0;
+}
+
+double AdjChi::isf(double p) const {
+  return mu + (chi2_isf(p, df) - df) / std::sqrt(2 * df) * std::sqrt(var);
+}
+
+AdjChi adj_chi(double mean, const std::vector<double>& qsim) {
+  AdjChi a;
+  a.mu = mean;
+  const double B = static_cast<double>(qsim.size());
+  double m1 = 0;
+  for (double q : qsim) m1 += q;
+  m1 /= B;
+  double m2 = 0, m4 = 0;
+  for (double q : qsim) {
+    const double d = (q - m1) * (q - m1);
+    m2 += d;
+    m4 += d * d;
+  }
+  m2 /= B;
+  m4 /= B;
+  a.var = m2 * B / std::max(1.0, B - 1);
+  const double kurt = m2 > 0 ? m4 / (m2 * m2) - 3.0 : 0.0;
+  // chi2_df has excess kurtosis 12/df; as in the SKAT package, a non-positive estimate
+  // means "normal" (very large df).
+  a.df = kurt > 1.2e-4 ? std::max(0.01, 12.0 / kurt) : 1e5;
+  return a;
+}
+
+double skat_pvalue_adj(const Vec& Us, const Mat& Phi, const Mat& Usim) {
+  const size_t m = Us.size(), B = Usim.c;
+  double Q = 0, mean = 0;
+  for (double u : Us) Q += u * u;
+  for (size_t i = 0; i < m; ++i) mean += Phi(i, i);
+  std::vector<double> qs(B, 0.0);
+  for (size_t b = 0; b < B; ++b)
+    for (size_t i = 0; i < m; ++i) qs[b] += Usim(i, b) * Usim(i, b);
+  return adj_chi(mean, qs).sf(Q);
+}
+
 double burden_pvalue(const Vec& Us, const Mat& Phi) {
   double s = 0, v = 0;
   for (double u : Us) s += u;
@@ -89,7 +133,7 @@ std::vector<Mom3> skato_rho_moments(const Mat& Phi) {
   return out;
 }
 
-SkatoResult skato(const Vec& Us, const Mat& Phi) {
+SkatoResult skato(const Vec& Us, const Mat& Phi, const Mat* Usim) {
   SkatoResult res;
   const size_t m = Us.size();
   res.rho = skato_rho_grid();
@@ -101,20 +145,80 @@ SkatoResult skato(const Vec& Us, const Mat& Phi) {
   }
   const double Qb = sU * sU;
   if (m == 1) {
-    res.p_skato = skat_pvalue(Us, Phi);
+    res.p_skato = Usim ? skat_pvalue_adj(Us, Phi, *Usim) : skat_pvalue(Us, Phi);
     res.p_rho.assign(nr, res.p_skato);
     return res;
   }
   std::vector<std::vector<double>> lam_rho(nr);
   std::vector<double> Qr(nr);
+  std::vector<AdjChi> adj(nr);
   res.p_rho.resize(nr);
+  std::vector<double> qss, qbs;
+  if (Usim) {
+    const size_t B = Usim->c;
+    qss.assign(B, 0.0);
+    qbs.assign(B, 0.0);
+    for (size_t b = 0; b < B; ++b) {
+      double s1 = 0;
+      for (size_t i = 0; i < m; ++i) {
+        const double u = (*Usim)(i, b);
+        qss[b] += u * u;
+        s1 += u;
+      }
+      qbs[b] = s1 * s1;
+    }
+  }
   for (size_t r = 0; r < nr; ++r) {
     const double rho = res.rho[r];
     Qr[r] = (1 - rho) * Qs + rho * Qb;
     lam_rho[r] = clean(rho_eigvals(Phi, std::min(rho, 0.999999)));
-    res.p_rho[r] = mixchisq_sf(Qr[r], lam_rho[r]);
+    if (Usim) {
+      double mean = 0;
+      for (double l : lam_rho[r]) mean += l;
+      std::vector<double> qr(qss.size());
+      for (size_t b = 0; b < qss.size(); ++b) qr[b] = (1 - rho) * qss[b] + rho * qbs[b];
+      adj[r] = adj_chi(mean, qr);
+      res.p_rho[r] = adj[r].sf(Qr[r]);
+    } else {
+      res.p_rho[r] = mixchisq_sf(Qr[r], lam_rho[r]);
+    }
   }
   double pmin = *std::min_element(res.p_rho.begin(), res.p_rho.end());
+  if (Usim) {
+    // Adjusted SKAT-O: the null distribution of T = min_rho p_rho is taken from the same
+    // draws, so no normal model is assumed for the burden direction. A draw has T <= t
+    // when some Q*_rho reaches the rho-quantile at level t. When fewer than 50 draws
+    // reach pmin, the ratio P(T <= t)/t (the effective number of rho values) is taken at
+    // the level t0 that 50 draws reach, and p = pmin * ratio.
+    const size_t B = qss.size();
+    auto frac = [&](double t) {
+      std::vector<double> q(nr);
+      for (size_t r = 0; r < nr; ++r) q[r] = adj[r].isf(t);
+      size_t c = 0;
+      for (size_t b = 0; b < B; ++b)
+        for (size_t r = 0; r < nr; ++r) {
+          const double rho = res.rho[r];
+          if ((1 - rho) * qss[b] + rho * qbs[b] >= q[r]) {
+            ++c;
+            break;
+          }
+        }
+      return static_cast<double>(c) / static_cast<double>(B);
+    };
+    const double need = 50.0 / static_cast<double>(B);
+    double pv = frac(pmin);
+    if (pv < need) {
+      double lo = std::log(pmin), hi = 0.0;  // frac(exp(lo)) < need <= frac(exp(hi))
+      for (int it = 0; it < 40 && hi - lo > 1e-3; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        (frac(std::exp(mid)) < need ? lo : hi) = mid;
+      }
+      const double t0 = std::exp(hi);
+      pv = pmin * frac(t0) / t0;
+    }
+    res.p_skato = std::max(pmin, std::min(pv, std::min(1.0, pmin * static_cast<double>(nr))));
+    return res;
+  }
 
   // Mixture parameters (port of SKAT_Optimal_Param, expressed through Phi = Z1'Z1).
   Vec rs(m, 0.0);
