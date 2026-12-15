@@ -1,6 +1,8 @@
 #pragma once
 // Shared pieces of the permutation tests (--perm): exchangeability design,
 // per-phenotype permutation context and Freedman-Lane residual permutation.
+#include <cstddef>
+#include <cstdint>
 #include <random>
 #include <string>
 #include <vector>

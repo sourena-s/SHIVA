@@ -231,6 +231,16 @@ Gene sets run in parallel across threads; rare-variant genotypes are held sparse
 | Gene-based tests (sparse) | — | OpenMP across genes |
 
 Genotype probabilities are shipped to the GPU as float32 once per chunk; all statistics are double precision.
+
+**Why the gene-based tests stay on the CPU.** Rare variants are sparse: a variant with 20 carriers
+needs 20 multiply-adds for its score, whereas a GPU GEMM would process every sample (5,000 times
+more arithmetic at 100,000 samples). Timings on 100,000 samples, 300 genes, 3,000 variants with
+MAC 2–39, one CPU thread: 13.7 s in total, of which 4.3 s reading the phenotype and step-1 files,
+1.1 s reading the genotypes and testing the burden masks, and 8.3 s in the variance-component
+tests, nearly all of it evaluating mixture-of-χ² p-values (scalar numerical integration per gene,
+independent of the sample size). With 20,000 permutations (+37 s) about 60% goes to drawing the
+permutations and building the permuted residuals and about 20% to the gene statistics; the
+re-residualisation, the one dense product, is on the GPU already.
 Run `tests/benchmark.sh build-cuda/plink2_gpu 200000 20000` for CPU-vs-GPU timings on your hardware.
 
 ## Validation
