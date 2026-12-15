@@ -236,8 +236,13 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
             }
             s.Ainv = A;
             double amax = 0;
-            for (int a = 0; a < k; ++a) amax = std::max(amax, A(a, a));
-            if (!(amax > 1e-10 * n) || !spd_inverse(s.Ainv)) continue;
+            Vec before(k);
+            for (int a = 0; a < k; ++a) {
+              amax = std::max(amax, A(a, a));
+              before[a] = XX(a, a);
+            }
+            Mat La = A;
+            if (!(amax > 1e-10 * n) || !cholesky_full_rank(La, before) || !spd_inverse(s.Ainv)) continue;
             const double* Gob = Goh.data() + static_cast<size_t>(t) * nc * 2;
             double U[4], Q[16];
             for (int a = 0; a < k; ++a) {

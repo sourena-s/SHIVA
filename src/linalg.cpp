@@ -78,6 +78,13 @@ bool cholesky(Mat& A) {
   return true;
 }
 
+bool cholesky_full_rank(Mat& A, const Vec& before) {
+  if (!cholesky(A)) return false;
+  for (size_t i = 0; i < A.r; ++i)
+    if (!(A(i, i) * A(i, i) > 1e-10 * before[i])) return false;
+  return true;
+}
+
 void chol_solve(const Mat& L, Mat& B) {
   if (L.r == 0 || B.c == 0) return;
   int n = static_cast<int>(L.r), nrhs = static_cast<int>(B.c), info = 0;

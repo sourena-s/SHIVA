@@ -55,8 +55,9 @@ Outputs always list the tested allele second (`ALLELE_B`, `ALLELE1`) with its fr
 **Sample IDs.** Phenotype and covariate files are matched on IID. BGEN files written by plink2
 label samples `FID_IID`; those labels are recognised and resolved against the phenotype file.
 
-**Missing values** are `NA` / `nan` / empty. For phenotypes `-9` is also missing (PLINK); for
-covariates it is an ordinary value. Binary traits are detected from 0/1 or 1/2 coding (or forced
+**Missing values** are `NA` / `nan` / empty, for phenotypes and covariates. `-9` is an ordinary number, **not**
+a missing code as in PLINK: recode it first. A phenotype containing -9 gives a warning, and one that otherwise
+only has the values 0/1/2 is refused (unless `--qt`). Binary traits are detected from 0/1 or 1/2 coding (or forced
 with `--bt` / `--qt`); a trait with values 0/1/2 needs `--bt` to be read as PLINK case/control.
 
 ## SNPTEST-style association (`--assoc`)
@@ -70,7 +71,7 @@ plink2_gpu --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi
 |---|---|
 | `threshold` | hard calls where the top probability ≥ `--call-threshold` (0.9), others missing; GLM |
 | `expected` | expected genotype encoding (dosage); GLM — the plink2 `--glm` equivalent |
-| `score` | score test of the **missing-data likelihood** Σ_g P(g) f(y\|g) (Louis information); falls back to an EM likelihood-ratio test when the information is not positive definite, as SNPTEST does |
+| `score` | score test of the **missing-data likelihood** Σ_g P(g) f(y\|g) (Louis information); falls back to an EM likelihood-ratio test (`TEST` = LRT, `NOTE` = `score_failed_em_lrt`) when the observed information is below 10% of the complete-data information (ratio of determinants) or not positive definite, the rule SNPTEST v2.4.1 applies |
 | `ml` | maximum likelihood of the missing-data likelihood (Newton–Raphson with EM fallback); LRT |
 | `em` | the same likelihood maximised by EM; LRT |
 | `newml` | case/control, additive only (as in SNPTEST): ML started from the score-test one-step estimate, with line search. It mirrors SNPTEST's option, not its internal optimiser |
@@ -83,7 +84,8 @@ plink2_gpu --bgen chr1.bgen --sample chr1.sample --pheno ph.txt --pheno-name bmi
 
 Output: `{out}.{pheno}.{model}.{method}.tsv` with N, EAF, INFO (IMPUTE info score), β/SE per
 genotype parameter, `TEST` (WALD / SCORE / LRT), χ², df, P, −log10 P, and a `NOTE` column
-(`separation`, `singular`, `score_failed_em_lrt`, …).
+(`separation`, `singular`, `score_failed_em_lrt`, …). `singular` means the model cannot be estimated
+(e.g. `gen` when one homozygous genotype is absent); no statistic is reported.
 
 ### Adaptive permutation with exchangeability blocks (`--perm`)
 

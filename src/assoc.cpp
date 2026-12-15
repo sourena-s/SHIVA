@@ -315,6 +315,15 @@ double wald_chi2(const MixFit& f, const MixData& d, const std::vector<uint8_t>& 
   return dot(b.data(), x.data(), b.size());
 }
 
+// The tested effects cannot be estimated: no statistic rather than an arbitrary one.
+void set_singular(Result& r, int k) {
+  r = Result{};
+  r.note = "singular";
+  r.beta.assign(k, kNaN);
+  r.se.assign(k, kNaN);
+  r.test = "NA";
+}
+
 // Per-variant engine analysis.
 Result engine_test(const MixData& d, Method method, int k0, bool interaction, const Options& opt) {
   Result r;
@@ -337,9 +346,14 @@ Result engine_test(const MixData& d, Method method, int k0, bool interaction, co
     return em ? mix_fit_em(d, fr, start, maxit * 40, tol) : mix_fit_ml(d, fr, start, maxit, tol);
   };
 
+  const MixScore s = mix_score(d, th0, tested_joint, all);
+  if (s.collinear) {
+    // e.g. the 2-df model when nobody carries one of the homozygous genotypes
+    set_singular(r, k);
+    return r;
+  }
   if (method == Method::Score) {
-    MixScore s = mix_score(d, th0, tested_joint, all);
-    if (s.ok) {
+    if (s.ok && s.info_ratio >= kMinScoreInfo) {
       r.test = "SCORE";
       r.chi2 = s.chi2;
       r.df = k;
@@ -373,7 +387,6 @@ Result engine_test(const MixData& d, Method method, int k0, bool interaction, co
   Vec start = th0;
   if (method == Method::NewML) {
     // Start from the one-step score estimate.
-    MixScore s = mix_score(d, th0, tested_joint, all);
     if (s.ok) {
       Mat Iinv = s.Istar;
       if (spd_inverse(Iinv)) {
@@ -481,14 +494,15 @@ bool batched_test(const double* G, int a, const MomentSpec& spec, const PhenoCtx
     }
     const double rss0 = yy - dot(Cy.data(), CiCy.data(), p);
     Mat La = A;
-    // Monomorphic (after covariate projection) variants have singular A.
+    // Monomorphic variants, and genotype terms collinear with each other or the covariates.
     double amax = 0;
-    for (int i = 0; i < k; ++i) amax = std::max(amax, A(i, i));
-    if (!(amax > 1e-10 * std::max(1.0, n)) || !cholesky(La)) {
-      r.note = "singular";
-      r.beta.assign(k, kNaN);
-      r.se.assign(k, kNaN);
-      r.test = "WALD";
+    Vec before(k);
+    for (int i = 0; i < k; ++i) {
+      amax = std::max(amax, A(i, i));
+      before[i] = XX(i, i);
+    }
+    if (!(amax > 1e-10 * std::max(1.0, n)) || !cholesky_full_rank(La, before)) {
+      set_singular(r, k);
       return true;
     }
     Vec beta = b;
@@ -512,13 +526,14 @@ bool batched_test(const double* G, int a, const MomentSpec& spec, const PhenoCtx
     if (!miss_rows.empty()) return false;
     const double s2 = pc.bt ? 1.0 : pc.nf.sigma2;
     Vec U(k);
-    Mat Ibb(k, k), Ibg(k, p);
+    Mat Ibb(k, k), Ibg(k, p), Ic(k, k);  // Ic: complete-data information
     for (int i = 0; i < k; ++i) {
       U[i] = g(rR, cMean + i) / s2;
       for (int j = 0; j < k; ++j) {
         const int t = tri(i, j);
         const double s2v = g(rV, cS2 + t);
         const double miss_info = g(rR2, cS2 + t) - g(rR2, cMM + t);
+        Ic(i, j) = s2v / s2;
         Ibb(i, j) = pc.bt ? s2v - miss_info : s2v / s2 - miss_info / (s2 * s2);
       }
       for (int c = 0; c < p; ++c) Ibg(i, c) = (pc.bt ? g(rVC + c, cMean + i) : g(rMC + c, cMean + i) / s2);
@@ -529,14 +544,22 @@ bool batched_test(const double* G, int a, const MomentSpec& spec, const PhenoCtx
       for (int c = 0; c < p; ++c) X(c, i) = Ibg(i, c) * (pc.bt ? 1.0 : s2);
     chol_solve(pc.Igg_chol, X);  // (C'WC)^{-1} Igb * s2  -> times Ibg gives Ibg Igg^-1 Igb
     Mat Is = Ibb;
+    Vec before(k);
+    for (int i = 0; i < k; ++i) before[i] = Ic(i, i);
     for (int i = 0; i < k; ++i)
       for (int j = 0; j < k; ++j) {
         double sacc = 0;
         for (int c = 0; c < p; ++c) sacc += Ibg(i, c) * X(c, j);
         Is(i, j) -= sacc;
+        Ic(i, j) -= sacc;
       }
+    if (!cholesky_full_rank(Ic, before)) {
+      set_singular(r, k);
+      return true;
+    }
     Mat Li = Is;
-    if (!cholesky(Li)) return false;  // engine fallback (EM LRT)
+    // Too little information for the score approximation: engine (EM LRT), as SNPTEST does.
+    if (!cholesky(Li) || std::exp(chol_logdet(Li) - chol_logdet(Ic)) < kMinScoreInfo) return false;
     Vec u = U;
     chol_solve(Li, u);
     r.test = "SCORE";

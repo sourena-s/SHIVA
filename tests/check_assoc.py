@@ -3,6 +3,7 @@
 
 usage: check_assoc.py BINARY DATADIR
 """
+import glob
 import subprocess
 import sys
 import warnings
@@ -170,6 +171,23 @@ def py_score(y, Cm, Pm, X3, binary):
     return float(U @ np.linalg.solve(Is, U))
 
 
+def info_ratio(y, Cm, Pm, X3, binary):
+    p, k = Cm.shape[1], X3.shape[2]
+    g0, t0 = null_fit(y, Cm, binary)
+    if binary:
+        mu = expit(Cm @ g0)
+        g, h = y - mu, mu * (1 - mu)
+    else:
+        g, h = (y - Cm @ g0) / np.exp(t0), np.full(len(y), np.exp(-t0))
+    Z = np.concatenate([np.repeat(Cm[:, None, :], 3, axis=1), X3], axis=2)
+    Zb = np.einsum("ns,nsk->nk", Pm, Z)
+    full = np.einsum("n,ns,nsa,nsb->ab", h, Pm, Z, Z)
+    lost = np.einsum("n,ns,nsa,nsb->ab", g ** 2, Pm, Z, Z) - np.einsum("n,na,nb->ab", g ** 2, Zb, Zb)
+    eff = lambda I: I[p:, p:] - I[p:, :p] @ np.linalg.solve(I[:p, :p], I[:p, p:])
+    a, b = eff(full - lost), eff(full)
+    return np.linalg.det(a) / np.linalg.det(b) if np.linalg.eigvalsh(a)[0] > 0 else -1.0
+
+
 def load(out, pheno, model, method):
     return pd.read_csv(f"{D}/{out}.{pheno}.{model}.{method}.tsv", sep="\t")
 
@@ -252,7 +270,12 @@ for method in ["score", "ml", "em"]:
                 yv, Cm, Pm, X3 = mix_problem(pheno, vid, model)
                 row = res[res.ID == vid].iloc[0]
                 if method == "score":
-                    ref = py_score(yv, Cm, Pm, X3, binary)
+                    if info_ratio(yv, Cm, Pm, X3, binary) >= 0.1:
+                        ref = py_score(yv, Cm, Pm, X3, binary)
+                    else:  # too little information: EM likelihood-ratio test (section 9)
+                        print(f"    {vid} {pheno} {model}: information ratio {info_ratio(yv, Cm, Pm, X3, binary):.3f}, reported {row.TEST}")
+                        _, l1, l0 = py_ml(yv, Cm, Pm, X3, binary)
+                        ref = 2 * (l1 - l0)
                     worst = max(worst, abs(row.CHISQ - ref) / (ref + 1e-2))
                 else:
                     th, ll1, ll0 = py_ml(yv, Cm, Pm, X3, binary)
@@ -379,6 +402,109 @@ for hd in (1, 2):
         row = res[res.ID == f"X:{5000 + v}"].iloc[0]
         worst = max(worst, abs(row.BETA_ADD - r.params[-1]) / abs(r.params[-1]))
 check("haploid (male chrX) decoding, --haploid-dosage 1 and 2", worst < 2e-5, f"worst rel diff {worst:.1e}")
+
+# ---------------------------------------------------------------- 8. models that cannot be estimated
+# 2-df model with one homozygote absent (AB + BB = 1): collinear with the intercept. Rounding must
+# not turn that into a p-value, whatever the method. 60 variants, to give rounding its chances.
+rng8 = np.random.default_rng(8)
+N8 = len(cv)
+
+
+def write_gen(path, probs):
+    with open(path, "w") as fh:
+        for i, pr in enumerate(probs):
+            fh.write(f"1 v{i} v{i} {i + 1} A G " + " ".join(f"{x:.4f}" for x in pr.ravel()) + "\n")
+
+
+def run_gen(gen, out, args):
+    r = subprocess.run([BIN, "--gen", gen, "--sample", f"{D}/geno.sample", "--pheno", f"{D}/pheno.txt", "--covar",
+                        f"{D}/covar.txt", "--covar-name", "age,sex,PC1-PC3,batch", "--out", f"{D}/{out}", "--device", "cpu"]
+                       + args, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("run failed: " + r.stderr)
+
+
+noAA = np.array([np.eye(3)[np.where(rng8.random(N8) < f, 1, 2)] for f in rng8.uniform(0.02, 0.5, 60)])
+write_gen(f"{D}/noaa.gen", noAA)
+for method in ["expected", "threshold", "score", "ml", "em"]:
+    run_gen(f"{D}/noaa.gen", "sg", ["--pheno-name", "qt,bt", "--assoc", "--method", method, "--model", "gen,add"])
+    for pheno in ["qt", "bt"]:
+        g, a = load("sg", pheno, "gen", method), load("sg", pheno, "add", method)
+        ok = len(g) == 60 and (g.NOTE == "singular").all() and g.P.isna().all() and a.P.notna().all()
+        check(f"{method} {pheno}: 2-df model without AA carriers is singular, additive still tested", ok,
+              f"{int(g.P.notna().sum())} of {len(g)} given a p-value")
+for method in ["expected", "score"]:
+    run_gen(f"{D}/noaa.gen", "sp", ["--pheno-name", "qt", "--assoc", "--method", method, "--model", "gen", "--perm",
+                                    "--perm-batch", "100", "--perm-max", "200"])
+    g = pd.read_csv(f"{D}/sp.qt.gen.{method}.perm.tsv", sep="\t")
+    check(f"--perm {method}: same variants give no permutation p-value", g.EMP_P.isna().all(), f"{int(g.EMP_P.notna().sum())} given")
+run_gen(f"{D}/noaa.gen", "sm", ["--pheno-name", "qt,qt2", "--mpheno-joint", "--model", "gen"])
+g = pd.read_csv(glob.glob(f"{D}/sm.mpheno.gen.tsv")[0], sep="\t")
+check("--mpheno-joint: same variants give no p-value", g.P.isna().all(), f"{int(g.P.notna().sum())} given")
+
+# ---------------------------------------------------------------- 9. score test -> EM LRT at low information
+# SNPTEST uses the score test only if det(observed)/det(complete) efficient information >= 0.1.
+unc = []
+for i in range(60):
+    q = rng8.uniform(0.05, 0.35)
+    g0 = np.eye(3)[rng8.binomial(2, q, N8)]
+    w = rng8.uniform(0.0, 0.9)
+    pr = (1 - w) * g0 + w * rng8.dirichlet([1, 1, 1], N8)
+    pr = np.round(pr, 4)
+    pr[:, 2] = np.round(1 - pr[:, 0] - pr[:, 1], 4).clip(0)
+    unc.append(pr)
+write_gen(f"{D}/lowinfo.gen", unc)
+run_gen(f"{D}/lowinfo.gen", "li", ["--pheno-name", "qt,bt", "--assoc", "--method", "score", "--model", "rec,gen"])
+
+for pheno, binary in [("qt", False), ("bt", True)]:
+    for model in ["rec", "gen"]:
+        res = load("li", pheno, model, "score")
+        y = yvec(pheno)
+        m = ~np.isnan(y)
+        wrong, worst, n_lrt = 0, 0.0, 0
+        for i in range(60):
+            pb = (y[m], C[m], unc[i][m], np.repeat(enc_states(model)[None], m.sum(), axis=0))
+            lrt = info_ratio(*pb, binary) < 0.1
+            row = res.iloc[i]
+            wrong += (row.TEST == "LRT") != lrt
+            if lrt:
+                n_lrt += 1
+                if n_lrt <= 4:
+                    _, l1, l0 = py_ml(*pb, binary)
+                    worst = max(worst, abs(row.CHISQ - 2 * (l1 - l0)))
+        check(f"score {pheno} {model}: EM LRT used exactly when information < 10%", wrong == 0 and 0 < n_lrt < 60,
+              f"{n_lrt} of 60 by LRT, {wrong} wrong choices")
+        check(f"score {pheno} {model}: fallback LRT vs independent likelihood", worst < 2e-2, f"max |diff chi2| {worst:.1e}")
+
+# ---------------------------------------------------------------- 10. missing codes: nan / NA, not -9
+miss10 = rng8.choice(N8, 40, replace=False)
+
+
+def run_miss(code, col, extra=()):
+    t = pd.DataFrame({"IID": cv.IID, "y": [f"{v:.5f}" for v in y10] if col == "y" else y10b.astype(str)})
+    t.loc[miss10, "y"] = code
+    t.to_csv(f"{D}/miss.txt", sep=" ", index=False)
+    r = subprocess.run([BIN, "--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/miss.txt", "--pheno-name", "y", "--assoc",
+                        "--method", "expected", "--device", "cpu", "--out", f"{D}/ms", *extra], capture_output=True, text=True)
+    return r, (open(f"{D}/ms.y.add.expected.tsv").read() if r.returncode == 0 else "")
+
+
+y10, y10b = rng8.normal(size=N8), rng8.integers(1, 3, N8)
+(r1, t1), (r2, t2), (r3, t3) = run_miss("nan", "y"), run_miss("NA", "y"), run_miss("-9", "y")
+res = load("ms", "y", "add", "expected")
+i = int(np.flatnonzero(~MISS.any(1) & (res.N.to_numpy() == N8))[0]) if (res.N == N8).any() else -1
+yy = y10.copy()
+yy[miss10] = -9
+ref = sm.OLS(yy, np.column_stack([np.ones(N8), P[EIDX[res.ID[i]]] @ np.array([0, 1, 2.0])])).fit() if i >= 0 else None
+check("nan and NA are missing and equivalent", t1 == t2 and t1 != "", f"same output: {t1 == t2}")
+check("-9 is analysed as a number, with a warning", i >= 0 and abs(res.BETA_ADD[i] - ref.params[1]) < 1e-4 * abs(ref.params[1])
+      and "WARNING" in r3.stderr + r3.stdout, "OLS on the values including -9")
+r4, _ = run_miss("-9", "b")
+r5, _ = run_miss("nan", "b")
+r6, _ = run_miss("-9", "b", ["--qt"])
+check("case/control trait with -9 is refused, with nan or --qt accepted",
+      r4.returncode != 0 and "not a missing code" in r4.stderr + r4.stdout and r5.returncode == 0 and r6.returncode == 0,
+      f"exit codes {r4.returncode}, {r5.returncode}, {r6.returncode}")
 
 print(f"\n{len(FAILS)} failure(s)" + (": " + ", ".join(FAILS) if FAILS else ""))
 sys.exit(1 if FAILS else 0)

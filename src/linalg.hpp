@@ -42,6 +42,11 @@ double dot(const double* a, const double* b, size_t n);
 
 // In-place Cholesky (lower). Returns false if not positive definite.
 bool cholesky(Mat& A);
+// Cholesky factor of a cross-product matrix from which other columns (covariates) were projected
+// out. Returns false when a column is, up to rounding, a combination of the covariates and the
+// preceding columns: its remaining sum of squares is below 1e-10 of `before`, the diagonal before
+// projection. Plain cholesky() can succeed on such a matrix because of rounding errors.
+bool cholesky_full_rank(Mat& A, const Vec& before);
 // Solve A x = b given the Cholesky factor from cholesky(); b may have many columns.
 void chol_solve(const Mat& L, Mat& B);
 void chol_solve(const Mat& L, Vec& b);

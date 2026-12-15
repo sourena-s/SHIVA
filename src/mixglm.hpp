@@ -50,8 +50,14 @@ MixFit mix_fit_ml(const MixData& d, const std::vector<uint8_t>& free, Vec th0, i
 MixFit mix_fit_em(const MixData& d, const std::vector<uint8_t>& free, Vec th0, int max_iter,
                   double tol);
 
+// SNPTEST replaces the score test by an EM likelihood-ratio test when MixScore::info_ratio (its
+// "info" column) is below this value; the quadratic approximation is unreliable there.
+constexpr double kMinScoreInfo = 0.1;
+
 struct MixScore {
   bool ok = false;
+  bool collinear = false;  // tested effects not estimable even from fully observed genotypes
+  double info_ratio = 0;   // det(observed) / det(complete-data) efficient information
   double chi2 = 0;
   Vec U;      // score for tested parameters
   Mat Istar;  // efficient information for tested parameters

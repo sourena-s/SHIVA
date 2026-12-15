@@ -236,15 +236,14 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
     if (!keep.empty() && !keep.count(giid[i])) continue;
     if (remove.count(giid[i])) continue;
     bool ok = true;
-    // Covariates: only NA / nan / empty are missing. (-9 is a legitimate covariate
-    // value, e.g. for a centred variable, and is not treated as missing.)
+    // Only NA / nan / empty are missing, for covariates and phenotypes alike; -9 is a number.
     for (size_t k = 0; k < nc && ok; ++k)
       if (is_missing_token(craw[k][i])) ok = false;
     if (!ok) continue;
     bool any_pheno = false;
     for (size_t j = 0; j < praw.size(); ++j) {
       double x;
-      if (parse_double(praw[j][i], x) && std::isfinite(x) && x != -9) any_pheno = true;
+      if (parse_double(praw[j][i], x) && std::isfinite(x)) any_pheno = true;
     }
     if (!any_pheno) continue;
     d.geno_map[i] = static_cast<int>(d.N++);
@@ -269,12 +268,20 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
       if (a < 0) continue;
       double x;
       if (!parse_double(praw[j][i], x) || !std::isfinite(x)) continue;
-      if (x == -9) {
-        ++n_minus9;  // PLINK's missing-phenotype code
-        continue;
-      }
+      if (x == -9) ++n_minus9;
       d.Y(a, j) = x;
       levels.insert(x);
+    }
+    if (n_minus9) {
+      // PLINK writes missing phenotypes as -9; here it is an ordinary value, so say so.
+      bool others_binary = levels.size() > 1;
+      for (double l : levels)
+        if (l != -9 && l != 0 && l != 1 && l != 2) others_binary = false;
+      if (others_binary && !opt.force_qt)
+        fail("phenotype " + d.pheno_names[j] + " looks like a case/control trait with -9 for missing; -9 is "
+             "not a missing code, use NA or nan (or --qt to analyse the values as numbers)");
+      log_msg("WARNING: %zu value(s) of -9 in %s are analysed as the number -9; write missing values as "
+              "NA or nan", n_minus9, d.pheno_names[j].c_str());
     }
     bool bin_coded = !levels.empty() && levels.size() <= 3;
     for (double l : levels)
@@ -315,9 +322,6 @@ Dataset build_dataset(const Options& opt, GenoSource& geno) {
                 "case/control trait in PLINK coding (1 = control, 2 = case, 0 = missing), add --bt",
                 d.pheno_names[j].c_str());
     }
-    if (n_minus9)
-      log_msg("Note: %zu value(s) of -9 in %s were treated as missing (PLINK convention)", n_minus9,
-              d.pheno_names[j].c_str());
   }
 
   // ---- covariates (intercept + numeric + dummy-coded categorical)

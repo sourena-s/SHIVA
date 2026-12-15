@@ -289,41 +289,51 @@ MixFit mix_fit_ml(const MixData& d, const std::vector<uint8_t>& free, Vec th0, i
 MixScore mix_score(const MixData& d, const Vec& th0, const std::vector<int>& tested,
                    const std::vector<uint8_t>& free) {
   MixScore r;
-  MixEval ev;
-  if (!mix_eval(d, th0, false, ev)) return r;
-  Mat I = ev.info;
+  MixEval ev, evc;
+  if (!mix_eval(d, th0, false, ev) || !mix_eval(d, th0, true, evc)) return r;
+  Mat I = ev.info, Ic = evc.info;
   if (!d.binary) {
     // Expected-information convention for the variance parameter (cross terms are
     // zero in expectation), giving the usual score statistic for Gaussian traits.
     const int it = d.p + d.k;
     for (int j = 0; j < d.dim(); ++j)
-      if (j != it) I(it, j) = I(j, it) = 0.0;
+      if (j != it) I(it, j) = I(j, it) = Ic(it, j) = Ic(j, it) = 0.0;
   }
   std::vector<int> nuis;
   for (int j = 0; j < d.dim(); ++j)
     if (free[j] && std::find(tested.begin(), tested.end(), j) == tested.end()) nuis.push_back(j);
   const size_t t = tested.size(), m = nuis.size();
-  Mat Itt(t, t), Itn(t, m), Inn(m, m);
   r.U.assign(t, 0.0);
-  for (size_t a = 0; a < t; ++a) {
-    r.U[a] = ev.grad[tested[a]];
-    for (size_t b = 0; b < t; ++b) Itt(a, b) = I(tested[a], tested[b]);
-    for (size_t b = 0; b < m; ++b) Itn(a, b) = I(tested[a], nuis[b]);
+  for (size_t a = 0; a < t; ++a) r.U[a] = ev.grad[tested[a]];
+  // Efficient information for the tested parameters: Itt - Itn Inn^-1 Int.
+  auto efficient = [&](const Mat& J, Mat& out) {
+    Mat Itn(t, m), Xt(m, t), Inn(m, m);
+    out = Mat(t, t);
+    for (size_t a = 0; a < t; ++a) {
+      for (size_t b = 0; b < t; ++b) out(a, b) = J(tested[a], tested[b]);
+      for (size_t b = 0; b < m; ++b) Itn(a, b) = Xt(b, a) = J(tested[a], nuis[b]);
+    }
+    for (size_t a = 0; a < m; ++a)
+      for (size_t b = 0; b < m; ++b) Inn(a, b) = J(nuis[a], nuis[b]);
+    if (!cholesky(Inn)) return false;
+    chol_solve(Inn, Xt);
+    Mat corr = matmul(Itn, Xt);
+    for (size_t a = 0; a < t; ++a)
+      for (size_t b = 0; b < t; ++b) out(a, b) -= corr(a, b);
+    return true;
+  };
+  Mat Lc;
+  Vec before(t);
+  for (size_t a = 0; a < t; ++a) before[a] = Ic(tested[a], tested[a]);
+  if (!efficient(Ic, Lc)) return r;
+  if (!cholesky_full_rank(Lc, before)) {
+    r.collinear = true;
+    return r;
   }
-  for (size_t a = 0; a < m; ++a)
-    for (size_t b = 0; b < m; ++b) Inn(a, b) = I(nuis[a], nuis[b]);
-  if (!cholesky(Inn)) return r;
-  Mat X = Itn;  // t x m ; need Itn Inn^-1 Int
-  Mat Xt(m, t);
-  for (size_t a = 0; a < t; ++a)
-    for (size_t b = 0; b < m; ++b) Xt(b, a) = Itn(a, b);
-  chol_solve(Inn, Xt);
-  Mat corr = matmul(Itn, Xt);
-  r.Istar = Itt;
-  for (size_t a = 0; a < t; ++a)
-    for (size_t b = 0; b < t; ++b) r.Istar(a, b) -= corr(a, b);
+  if (!efficient(I, r.Istar)) return r;
   Mat L = r.Istar;
   if (!cholesky(L)) return r;
+  r.info_ratio = std::exp(chol_logdet(L) - chol_logdet(Lc));
   Vec u = r.U;
   chol_solve(L, u);
   r.chi2 = dot(r.U.data(), u.data(), t);

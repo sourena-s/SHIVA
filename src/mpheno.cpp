@@ -123,6 +123,8 @@ void run_mpheno(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) 
         for (int j = 0; j < k; ++j) A(i, j) = g(0, k + T + tri(i, j));
         for (size_t t = 0; t < q; ++t) B(i, t) = g(1 + t, i);
       }
+      Vec before(k);
+      for (int i = 0; i < k; ++i) before[i] = A(i, i);
       Mat Y = XC;
       chol_solve(Lc, Y);
       for (int i = 0; i < k; ++i)
@@ -132,7 +134,7 @@ void run_mpheno(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) 
          << '\t' << inf.a2 << '\t' << n << '\t' << fmt_g(sum[v].eaf) << '\t' << fmt_g(sum[v].info);
       Mat La = A;
       double lambda = nan, chi2 = nan, pv = nan, lp = nan;
-      bool ok = cholesky(La) && sum[v].maf > 0;
+      bool ok = cholesky_full_rank(La, before) && sum[v].maf > 0;
       Mat beta;
       if (ok) {
         beta = B;
