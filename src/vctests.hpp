@@ -20,6 +20,17 @@ struct SkatoResult {
 // SKAT-O over the SKAT package's "optimal.adj" grid (Lee et al. 2012).
 SkatoResult skato(const Vec& Us, const Mat& Phi);
 
+// Three-moment chi-square approximation of a chi-square mixture. Cheap and monotone in
+// q: used as a fixed transformation of the statistics inside permutation tests.
+struct Mom3 {
+  double c1 = 0, c2 = 0, c3 = 0;  // sums of lambda, lambda^2, lambda^3
+  double sf(double q) const;
+};
+Mom3 mom3(const Vec& lambda);
+// The SKAT-O grid of rho values, and the moments of Q_rho = (1-rho) Q_skat + rho Q_burden.
+const std::vector<double>& skato_rho_grid();
+std::vector<Mom3> skato_rho_moments(const Mat& Phi);
+
 // ACAT-V (Liu et al. 2019): Cauchy combination of the single-variant tests
 // U_j^2 / K_jj with weights dbeta(maf_j; a, b)^2 * maf_j * (1 - maf_j).
 // Ultra-rare variants are expected to have been collapsed by the caller.

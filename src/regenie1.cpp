@@ -11,6 +11,7 @@
 // The heavy dense products (X'X per fold, predictions, W'W, W'VW) run through
 // the backend, i.e. cuBLAS on a GPU.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numeric>
 #include <random>
@@ -85,7 +86,10 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
     NullFit nf = ds.is_bt[j] ? fit_logistic_null(y, ds.C, masks[j]) : fit_linear_null(y, ds.C, masks[j]);
     double ss = 0;
     for (size_t i = 0; i < N; ++i) ss += nf.resid[i] * nf.resid[i];
-    ysd[j] = std::sqrt(ss / std::max<double>(1.0, nf.n - 1.0));
+    // Scale of the covariate-adjusted phenotype, defined as in REGENIE
+    // (||residual|| / sqrt(n - number of covariates)): quantitative-trait
+    // predictions are written in units of this scale.
+    ysd[j] = std::sqrt(ss / std::max<double>(1.0, static_cast<double>(nf.n) - static_cast<double>(p)));
     if (!(ysd[j] > 0)) fail("phenotype " + ds.pheno_names[j] + " has zero variance after covariates");
     for (size_t t = 0; t < N; ++t) {
       const size_t i = F.perm[t];
@@ -210,12 +214,13 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
       if (!extract.empty() && !extract.count(inf.id) && !extract.count(inf.rsid)) continue;
       VariantSummary s = summarize_variant(blk.probs(v), blk.missing(v), N);
       if (!(s.maf > 0) || s.maf < opt.min_maf) continue;
-      auto it = chr_index.find(inf.chrom);
+      const std::string canon = norm_chr(inf.chrom);
+      auto it = chr_index.find(canon);
       int c;
       if (it == chr_index.end()) {
         c = static_cast<int>(chroms.size());
-        chr_index[inf.chrom] = c;
-        chroms.push_back(inf.chrom);
+        chr_index[canon] = c;
+        chroms.push_back(canon);
       } else {
         c = it->second;
       }
@@ -270,7 +275,6 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
     be.upload(Wd.m(), Wj.data());
     std::vector<uint8_t> mperm(N);
     for (size_t t = 0; t < N; ++t) mperm[t] = masks[j][F.perm[t]];
-    Mat loco(N, nchr);  // permuted rows
     std::vector<double> cv_loss(R, 0.0);
     std::vector<std::vector<Vec>> gam(K, std::vector<Vec>(R));
 
@@ -371,21 +375,30 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
             ds.pheno_names[j].c_str(), opt.h2_grid[rbest], ds.is_bt[j] ? "deviance" : "SSE",
             cv_loss[rbest]);
     // LOCO predictions: fold-specific coefficients, left-out chromosome zeroed.
+    // The extra last column keeps every predictor (for chromosomes absent from step 1).
+    Mat loco_all(N, nchr + 1);
     for (int k = 0; k < K; ++k) {
-      Mat Gam(P1, nchr);
-      for (size_t c = 0; c < nchr; ++c)
+      Mat Gam(P1, nchr + 1);
+      for (size_t c = 0; c <= nchr; ++c)
         for (size_t col = 0; col < P1; ++col)
-          Gam(col, c) = (wchr[col] == static_cast<int>(c)) ? 0.0 : gam[k][rbest][col];
-      DBuf Gd(&be, P1, nchr), Pd(&be, F.size(k), nchr);
+          Gam(col, c) = (c < nchr && wchr[col] == static_cast<int>(c)) ? 0.0 : gam[k][rbest][col];
+      DBuf Gd(&be, P1, nchr + 1), Pd(&be, F.size(k), nchr + 1);
       be.upload(Gd.m(), Gam.data());
       DMat Wk = dsub(Wd.m(), F.start[k], F.size(k), 0, P1);
       be.gemm(false, false, 1.0, Wk, Gd.m(), 0.0, Pd.m());
-      Mat P(F.size(k), nchr);
+      Mat P(F.size(k), nchr + 1);
       be.download(Pd.m(), P.data());
-      for (size_t c = 0; c < nchr; ++c)
-        for (size_t t = 0; t < F.size(k); ++t) loco(F.start[k] + t, c) = P(t, c);
+      for (size_t c = 0; c <= nchr; ++c)
+        for (size_t t = 0; t < F.size(k); ++t) loco_all(F.start[k] + t, c) = P(t, c);
     }
-    // Write: QT predictions back on the phenotype scale; BT on the logit scale.
+    // Write in REGENIE's format and units, so that the files can be exchanged with
+    // REGENIE in both directions:
+    //  * header "FID_IID id id ..."; one row per chromosome, first field the number;
+    //  * REGENIE finds chromosome c on line c + 1, so rows 1..23 (23 = X) are always
+    //    written, in order; a chromosome without step-1 variants gets the full prediction;
+    //  * quantitative traits: predictions for the covariate-adjusted phenotype divided
+    //    by its scale (see ysd above); binary traits: logit scale;
+    //  * NA for samples whose phenotype is missing.
     const std::string path = opt.out + "_" + std::to_string(j + 1) + ".loco";
     TsvWriter w(path);
     std::ostringstream os;
@@ -393,12 +406,28 @@ void run_step1(const Options& opt, GenoSource& geno, Dataset& ds, Backend& be) {
     for (size_t i = 0; i < N; ++i) os << ' ' << ds.fid[i] << '_' << ds.iid[i];
     os << '\n';
     Vec orig(N);
-    for (size_t c = 0; c < nchr; ++c) {
-      for (size_t t = 0; t < N; ++t) orig[F.perm[t]] = loco(t, c) * (ds.is_bt[j] ? 1.0 : ysd[j]);
-      os << chroms[c];
-      for (size_t i = 0; i < N; ++i) os << ' ' << fmt_g(orig[i], 8);
+    auto write_row = [&](const std::string& label, size_t col) {
+      for (size_t t = 0; t < N; ++t) orig[F.perm[t]] = loco_all(t, col);
+      os << label;
+      for (size_t i = 0; i < N; ++i) {
+        if (masks[j][i]) os << ' ' << fmt_g(orig[i], 8);
+        else os << " NA";
+      }
       os << '\n';
+    };
+    std::vector<long> col_of(24, -1);
+    std::vector<size_t> extra;
+    for (size_t c = 0; c < nchr; ++c) {
+      const std::string& lab = chroms[c];
+      long num = 0;
+      if (lab == "X") num = 23;
+      else if (!lab.empty() && lab.size() <= 2 && std::all_of(lab.begin(), lab.end(), ::isdigit)) num = std::stol(lab);
+      if (num >= 1 && num <= 23) col_of[num] = static_cast<long>(c);
+      else extra.push_back(c);
     }
+    for (long num = 1; num <= 23; ++num)
+      write_row(std::to_string(num), col_of[num] >= 0 ? static_cast<size_t>(col_of[num]) : nchr);
+    for (size_t c : extra) write_row(chroms[c], c);  // other labels (Y, MT, ...): read by this tool only
     w.write(os.str());
     loco_paths.push_back(path);
     std::vector<double>().swap(Wj);

@@ -59,9 +59,14 @@ std::map<std::string, LocoPred> read_pred_list(const std::string& path, const Da
     while (lf.next(l2)) {
       auto v = split_ws(l2);
       if (v.empty()) continue;
-      Vec pred(ds.N, 0.0);
+      // NA (REGENIE writes it for samples whose phenotype is missing) is kept as NaN, so
+      // that a sample with a phenotype but without a prediction is reported, not set to 0.
+      Vec pred(ds.N, std::numeric_limits<double>::quiet_NaN());
       for (size_t c = 1; c < v.size() && c < hdr.size(); ++c)
-        if (col2sample[c] >= 0) parse_double(v[c], pred[col2sample[c]]);
+        if (col2sample[c] >= 0) {
+          double x;
+          if (parse_double(v[c], x)) pred[col2sample[c]] = x;
+        }
       lp.by_chr[norm_chr(v[0])] = std::move(pred);
     }
     out[f[0]] = std::move(lp);
@@ -69,11 +74,20 @@ std::map<std::string, LocoPred> read_pred_list(const std::string& path, const Da
   return out;
 }
 
-Step2Null make_step2_null(const Dataset& ds, size_t j, const Vec& loco, Backend& be) {
+Step2Null make_step2_null(const Dataset& ds, size_t j, const Vec& loco_in, Backend& be) {
   const size_t N = ds.N, p = ds.C.c;
   Step2Null s;
   s.bt = ds.is_bt[j];
   s.mask = ds.pheno_mask(j);
+  Vec loco = loco_in;
+  for (size_t i = 0; i < N; ++i)
+    if (!std::isfinite(loco[i])) {
+      if (s.mask[i])
+        fail("sample " + ds.iid[i] + " has a value for phenotype " + ds.pheno_names[j] +
+             " but no LOCO prediction (NA in the step-1 file); run step 1 with the same phenotype"
+             " values, or remove such samples");
+      loco[i] = 0.0;
+    }
   s.y.assign(N, 0.0);
   for (size_t i = 0; i < N; ++i)
     if (s.mask[i]) s.y[i] = ds.Y(i, j);
@@ -83,9 +97,15 @@ Step2Null make_step2_null(const Dataset& ds, size_t j, const Vec& loco, Backend&
     nf = fit_logistic_null(s.y, ds.C, s.mask, &s.offset);
     s.mu = nf.mu;
   } else {
+    // LOCO files hold predictions for the covariate-adjusted phenotype in units of
+    // its scale ||residual|| / sqrt(n - p) (REGENIE's convention); convert them back.
+    const NullFit n0 = fit_linear_null(s.y, ds.C, s.mask);
+    double ss0 = 0;
+    for (size_t i = 0; i < N; ++i) ss0 += n0.resid[i] * n0.resid[i];
+    const double scale_y = std::sqrt(ss0 / std::max<double>(1.0, static_cast<double>(n0.n) - p));
     Vec y2(N, 0.0);
     for (size_t i = 0; i < N; ++i)
-      if (s.mask[i]) y2[i] = s.y[i] - loco[i];
+      if (s.mask[i]) y2[i] = s.y[i] - scale_y * loco[i];
     nf = fit_linear_null(y2, ds.C, s.mask);
   }
   s.n = nf.n;
@@ -254,10 +274,10 @@ Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double
   return st;
 }
 
-Step2Stat step2_test_vector(const Dataset& ds, const Step2Null& nul, const Vec& x,
-                            const Options& opt) {
+void step2_score_parts(const Dataset& ds, const Step2Null& nul, const Vec& x, double& U, double& Var) {
   const size_t N = ds.N, p = ds.C.c;
-  double U = 0, xvx = 0;
+  double xvx = 0;
+  U = 0;
   Vec cvx(p, 0.0);
   for (size_t i = 0; i < N; ++i) {
     if (!nul.mask[i]) continue;
@@ -267,7 +287,13 @@ Step2Stat step2_test_vector(const Dataset& ds, const Step2Null& nul, const Vec& 
   }
   Vec sol = cvx;
   chol_solve(nul.CtVC_chol, sol);
-  const double Var = xvx - dot(cvx.data(), sol.data(), p);
+  Var = xvx - dot(cvx.data(), sol.data(), p);
+}
+
+Step2Stat step2_test_vector(const Dataset& ds, const Step2Null& nul, const Vec& x,
+                            const Options& opt) {
+  double U = 0, Var = 0;
+  step2_score_parts(ds, nul, x, U, Var);
   return step2_finish(ds, nul, U, Var, &x, opt);
 }
 

@@ -23,6 +23,7 @@ double beta_pdf(double x, double a, double b);
 
 // ACAT (Cauchy combination). Weights may be empty (equal weights).
 double acat(const std::vector<double>& p, const std::vector<double>& w = {});
+double acat(const double* p, const double* w, size_t n);  // w may be null (equal weights)
 
 // Tail probability P(Q > q) for Q = sum_j lambda_j * chi2_1 (central).
 // Uses Imhof numerical inversion, switching to a saddlepoint approximation

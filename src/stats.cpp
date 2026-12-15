@@ -110,13 +110,13 @@ double beta_pdf(double x, double a, double b) {
                   std::lgamma(a) - std::lgamma(b));
 }
 
-double acat(const std::vector<double>& p, const std::vector<double>& w) {
+double acat(const double* p, const double* w, size_t n) {
   double num = 0.0, den = 0.0;
   bool any = false;
-  for (size_t i = 0; i < p.size(); ++i) {
+  for (size_t i = 0; i < n; ++i) {
     double pi = p[i];
     if (!std::isfinite(pi)) continue;
-    const double wi = w.empty() ? 1.0 : w[i];
+    const double wi = w ? w[i] : 1.0;
     if (wi <= 0.0) continue;
     if (pi <= 0.0) return 0.0;
     pi = std::min(pi, 1.0 - 1e-12);
@@ -131,6 +131,10 @@ double acat(const std::vector<double>& p, const std::vector<double>& w) {
   const double T = num / den;
   if (T > 1e15) return 1.0 / (T * kPi);
   return 0.5 - std::atan(T) / kPi;
+}
+
+double acat(const std::vector<double>& p, const std::vector<double>& w) {
+  return acat(p.data(), w.empty() ? nullptr : w.data(), p.size());
 }
 
 // ----- mixtures of chi-squares -------------------------------------------

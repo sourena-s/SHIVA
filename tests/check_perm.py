@@ -294,5 +294,155 @@ rho = stats.spearmanr(mod.P, mod.EMP_P).correlation
 lam = np.mean(nul.EMP_P < 0.05)
 check("null phenotype: permutation p agrees with asymptotic p", rho > 0.9 and 0.02 < lam < 0.09,
       f"Spearman {rho:.3f}, fraction EMP_P<0.05 = {lam:.3f}")
+# ---------------------------------------------------------------- gene-based tests in step 2 with --perm
+# Reference: an independent Freedman-Lane implementation that uses the dumped permutations
+# and recomputes every statistic (burden, SKAT, SKAT-O, SKATO-ACAT, ACAT-V, ACAT-O) per permutation.
+def tool(args):
+    r = subprocess.run([BIN] + args + ["--threads", "2"], capture_output=True, text=True)
+    return r
+
+
+BP = 300
+GENE = ["--anno-file", f"{D}/anno.txt", "--set-list", f"{D}/setlist.txt", "--mask-def", f"{D}/masks.txt",
+        "--aaf-bins", "0.01,1", "--vc-tests", "skat,skato,skato-acat,acatv,acato", "--vc-maxAAF", "0.05"]
+r = tool(["--bed", f"{D}/geno", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt2,null,bt", *COV, "--step1",
+          "--bsize", "100", "--out", f"{D}/gp1"])
+assert r.returncode == 0, r.stderr
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt2", *COV, "--step2",
+          "--pred", f"{D}/gp1_pred.list", *GENE, "--perm", "--eb", f"{D}/eb_multi.csv", "--perm-batch", str(BP),
+          "--perm-max", str(BP), "--perm-hits", "1000000", "--perm-dump", str(BP), "--out", f"{D}/gp2"])
+assert r.returncode == 0, r.stderr
+gp = pd.read_csv(f"{D}/gp2_qt2.regenie", sep=" ")
+lines = open(f"{D}/gp2.perms.txt").read().strip().split("\n")
+Pm = np.array([[int(x) for x in l.split()] for l in lines[1:]])
+yv = ph.qt2.to_numpy(float)
+pc = C.shape[1]
+Hm = np.eye(N) - C @ np.linalg.solve(C.T @ C, C.T)
+loco_rows = {l.split(" ", 1)[0]: np.array(l.split()[1:], float) for l in open(f"{D}/gp1_1.loco").read().split("\n")[1:] if l.strip()}
+r0 = Hm @ yv
+sy = np.sqrt(r0 @ r0 / (N - pc))
+anno = pd.read_csv(f"{D}/anno.txt", sep=" ", header=None, names=["v", "gene", "a"])
+gsets = [l.split() for l in open(f"{D}/setlist.txt").read().strip().split("\n")]
+VIDX = {v: i for i, v in enumerate(IDS)}
+RHO = [0.0, 0.01, 0.04, 0.09, 0.16, 0.25, 0.5, 1.0]
+
+
+def cauchy(pv, w=None):
+    pv = np.minimum(np.asarray(pv, float), 1 - 1e-12)
+    w = np.ones(len(pv)) if w is None else np.asarray(w, float)
+    T = np.sum(w * np.tan((0.5 - pv) * np.pi)) / w.sum()
+    return 0.5 - np.arctan(T) / np.pi
+
+
+def mom3(lam):
+    lam = lam[lam > 0]
+    return lam.sum(), (lam ** 2).sum(), (lam ** 3).sum()
+
+
+def mom3_sf(mm, qv):
+    c1, c2, c3 = mm
+    df = c2 ** 3 / c3 ** 2
+    x = df + (qv - c1) * np.sqrt(df / c2)
+    return stats.chi2.sf(x, df) if x > 0 else 1.0
+
+
+def rho_moments(Phi):
+    m_ = len(Phi)
+    out = []
+    for rho in RHO:
+        rho = min(rho, 0.999999)
+        a_ = np.sqrt(1 - rho)
+        b_ = (np.sqrt(1 - rho + m_ * rho) - a_) / m_
+        Rh = a_ * np.eye(m_) + b_ * np.ones((m_, m_))
+        out.append(mom3(np.linalg.eigvalsh(Rh @ Phi @ Rh)))
+    return out
+
+
+def vc_stats(uz, w, w11, K, mom_rho, mom_11, maf):
+    qs, sb = np.sum((w * uz) ** 2), np.sum(w * uz)
+    qs11, sb11 = np.sum((w11 * uz) ** 2), np.sum(w11 * uz)
+    pr = [mom3_sf(mom_rho[i], (1 - RHO[i]) * qs + RHO[i] * sb * sb) for i in range(len(RHO))]
+    pj = stats.chi2.sf(uz ** 2 / np.diag(K), 1)
+    wa, wa11 = w ** 2 * maf * (1 - maf), w11 ** 2 * maf * (1 - maf)
+    av = cauchy(pj, wa)
+    six = [stats.chi2.sf(sb * sb / (w @ K @ w), 1), stats.chi2.sf(sb11 * sb11 / (w11 @ K @ w11), 1), pr[0],
+           mom3_sf(mom_11, qs11), av, cauchy(pj, wa11)]
+    return {"ADD-SKAT": qs, "ADD-SKATO": min(pr), "ADD-SKATO-ACAT": cauchy(pr), "ADD-ACATV": av, "ADD-ACATO": cauchy(six)}
+
+
+bad = ntest = 0
+detail = ""
+for name, chrom, pos, vl in [gsets[0], gsets[2], gsets[11], gsets[20]]:
+    rres = Hm @ (yv - sy * loco_rows[chrom])
+    s2 = rres @ rres / (N - pc)
+    Rstar = Hm @ rres[Pm].T            # N x BP
+    s2b = (Rstar ** 2).sum(0) / (N - pc)
+    vs = [v for v in vl.split(",")]
+    Gm = np.column_stack([PR[VIDX[v]] @ np.array([0, 1, 2.0]) for v in vs])
+    aaf = Gm.mean(0) / 2
+    # burden masks (max rule)
+    for bin_, lab in [(0.01, "0.01"), (1.0, "all")]:
+        sel = aaf <= bin_ + 1e-12
+        if not sel.any():
+            continue
+        x = Gm[:, sel].max(1)
+        var = x @ Hm @ x
+        tobs = (x @ rres) ** 2 / (s2 * var)
+        hits = int(np.sum((x @ Rstar) ** 2 / (s2b * var) >= tobs * (1 - 1e-10)))
+        row = gp[(gp.ID == f"{name}.M3.{lab}") & (gp.TEST == "ADD")].iloc[0]
+        ntest += 1
+        if row.HITS != hits or row.NPERM != BP or abs(row.CHISQ - tobs) > 2e-5 * tobs:
+            bad += 1
+            detail += f" [{name} burden {lab}: ours {row.HITS}, ref {hits}]"
+    # variance-component tests (ultra-rare variants collapsed)
+    keep = (aaf <= 0.05) & (aaf > 0)
+    Gv, av_ = Gm[:, keep], aaf[keep]
+    mac = 2 * N * np.minimum(av_, 1 - av_)
+    ur = mac <= 10 + 1e-6
+    if ur.sum() > 1:
+        Gv = np.column_stack([Gv[:, ~ur], Gv[:, ur].max(1)])
+    maf = np.minimum(Gv.mean(0) / 2, 1 - Gv.mean(0) / 2)
+    Gt = Hm @ Gv
+    K = Gt.T @ Gt
+    w, w11 = stats.beta.pdf(maf, 1, 25), stats.beta.pdf(maf, 1, 1)
+    mom_rho, mom_11 = rho_moments(w[:, None] * K * w[None, :]), mom3(np.linalg.eigvalsh(w11[:, None] * K * w11[None, :]))
+    obs = vc_stats(Gv.T @ rres / np.sqrt(s2), w, w11, K, mom_rho, mom_11, maf)
+    Ub = Gv.T @ Rstar
+    cnt = {k: 0 for k in obs}
+    for b in range(BP):
+        st = vc_stats(Ub[:, b] / np.sqrt(s2b[b]), w, w11, K, mom_rho, mom_11, maf)
+        for k in obs:
+            cnt[k] += (st[k] >= obs[k] * (1 - 1e-10)) if k == "ADD-SKAT" else (st[k] <= obs[k] * (1 + 1e-10))
+    for k in obs:
+        row = gp[(gp.ID == f"{name}.M3") & (gp.TEST == k)].iloc[0]
+        ntest += 1
+        if abs(row.HITS - cnt[k]) > 0 or row.NPERM != BP:
+            bad += 1
+            detail += f" [{name} {k}: ours {row.HITS}, ref {cnt[k]}]"
+check("gene tests with --perm: hit counts of every test equal an independent Freedman-Lane reference",
+      bad == 0 and ntest >= 20, f"{ntest} rows over 4 genes, {bad} mismatches{detail}")
+
+# adaptive run on a null and an associated phenotype, family blocks
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt2,null", *COV, "--step2",
+          "--pred", f"{D}/gp1_pred.list", *GENE, "--perm", "--eb", f"{D}/eb_multi.csv", "--perm-batch", "500",
+          "--perm-max", "20000", "--out", f"{D}/gp3"])
+assert r.returncode == 0, r.stderr
+gn = pd.read_csv(f"{D}/gp3_null.regenie", sep=" ")
+gq = pd.read_csv(f"{D}/gp3_qt2.regenie", sep=" ")
+gn["P"] = 10 ** (-gn.LOG10P)
+rho_s = stats.spearmanr(gn.P, gn.EMP_P).correlation
+frac = (gn.EMP_P < 0.05).mean()
+stop_ok = np.allclose(gn.EMP_P[gn.HITS >= 10], (gn.HITS / gn.NPERM)[gn.HITS >= 10], rtol=1e-5) and (gn.HITS <= 10).all()
+check("gene tests with --perm, null phenotype: permutation p tracks asymptotic p", rho_s > 0.9 and 0.01 < frac < 0.1 and stop_ok,
+      f"{len(gn)} rows, Spearman {rho_s:.3f}, fraction EMP_P<0.05 = {frac:.3f}")
+causal = gq[gq.ID.str.startswith(gsets[2][0] + ".")]
+check("gene tests with --perm: associated gene reaches the permutation floor",
+      (causal.EMP_P.min() < 1e-4) and (causal.NPERM.max() == 20000),
+      f"{gsets[2][0]}: min EMP_P = {causal.EMP_P.min():.1e} after {causal.NPERM.max()} permutations")
+r = tool(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "bt", *COV, "--step2",
+          "--pred", f"{D}/gp1_pred.list", *GENE, "--perm", "--out", f"{D}/gp4"])
+check("gene tests with --perm refuse binary traits", r.returncode != 0 and "quantitative traits only" in r.stderr,
+      r.stderr.strip().split("\n")[-1][:100])
+
 print(f"\n{len(FAILS)} failure(s)" + (": " + ", ".join(FAILS) if FAILS else ""))
 sys.exit(1 if FAILS else 0)

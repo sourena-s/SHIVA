@@ -22,6 +22,7 @@
 
 #include "assoc.hpp"
 #include "glm.hpp"
+#include "perm.hpp"
 #include "permtree.hpp"
 #include "stats.hpp"
 #include "util.hpp"
@@ -32,17 +33,12 @@ namespace {
 
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-struct PermPheno {
+struct AssocPerm : PermPheno {
   size_t j = 0;
-  std::vector<uint8_t> mask;
-  std::vector<uint32_t> rows;  // analysis indices of non-missing phenotype
-  size_t n = 0;
   Vec r;        // covariate residuals (0 outside mask)
   double rr = 0;
   Mat CtC_chol;
-  PermTree tree;
   DBuf Ls;      // N x (1+p): [m, m*C]
-  DBuf Cm;      // N x p: m*C
 };
 
 // Per-variant quantities that do not change across permutations.
@@ -82,22 +78,13 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
   const size_t N = ds.N, p = ds.C.c, q = ds.pheno_names.size();
   const bool score = (opt.method == Method::Score);
 
-  std::vector<std::vector<long long>> eb;
-  if (!opt.eb_file.empty()) eb = read_eb(opt.eb_file, geno.sample_iids(), ds.iid);
-  const EbMode eb_mode = (opt.eb_within && opt.eb_whole) ? EbMode::Both
-                         : opt.eb_whole ? EbMode::Whole : EbMode::Within;
-  if (!eb.empty() && eb[0].size() > 1 && (opt.eb_within || opt.eb_whole))
-    log_msg("Note: --within/--whole are ignored because the multi-column block file already "
-            "defines how blocks are shuffled (as in PALM)");
+  const PermDesign design = load_perm_design(opt, geno, ds);
 
-  std::vector<PermPheno> pps(q);
+  std::vector<AssocPerm> pps(q);
   for (size_t j = 0; j < q; ++j) {
-    PermPheno& pp = pps[j];
+    AssocPerm& pp = pps[j];
+    static_cast<PermPheno&>(pp) = make_perm_pheno(opt, design, ds, j, be);
     pp.j = j;
-    pp.mask = ds.pheno_mask(j);
-    for (size_t i = 0; i < N; ++i)
-      if (pp.mask[i]) pp.rows.push_back(static_cast<uint32_t>(i));
-    pp.n = pp.rows.size();
     if (ds.is_bt[j])
       log_msg("Note: permutation for binary phenotype %s uses the linear model (as PALM does)",
               ds.pheno_names[j].c_str());
@@ -107,61 +94,16 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
     pp.r = nf.resid;
     for (double v : pp.r) pp.rr += v * v;
     pp.CtC_chol = nf.CtWC_chol;
-    if (!eb.empty()) {
-      std::vector<std::vector<long long>> sub;
-      sub.reserve(pp.n);
-      for (size_t i : pp.rows) sub.push_back(eb[i]);
-      pp.tree = PermTree::build(sub, eb_mode);
-    } else {
-      pp.tree = PermTree::free(pp.n);
-    }
-    log_msg("Phenotype %s: exchangeability tree with %s", ds.pheno_names[j].c_str(),
-            pp.tree.describe().c_str());
-    if (pp.tree.log10_count() < 1e-9)
-      fail("the exchangeability blocks allow no permutation other than the identity for phenotype " +
-           ds.pheno_names[j] + ". In a multi-column file the last column must identify the "
-           "observations and the column before it must be positive for them to be shuffled "
-           "(e.g. \"-1 1 1 / -1 1 2 / -1 2 1 ...\" for within-block shuffling), as in PALM");
-    if (pp.tree.log10_count() < std::log10(static_cast<double>(opt.perm_max)))
-      log_msg("Warning: only %.0f distinct permutations exist, fewer than --perm-max; permutations "
-              "are drawn at random and will repeat (the smallest attainable p-value is limited)",
-              std::pow(10.0, pp.tree.log10_count()));
-    Mat Lh(N, 1 + p), Ch(N, p);
+    Mat Lh(N, 1 + p);
     for (size_t i = 0; i < N; ++i) {
       const double m = pp.mask[i];
       Lh(i, 0) = m;
-      for (size_t c = 0; c < p; ++c) Lh(i, 1 + c) = Ch(i, c) = m * ds.C(i, c);
+      for (size_t c = 0; c < p; ++c) Lh(i, 1 + c) = m * ds.C(i, c);
     }
     pp.Ls = DBuf(&be, N, 1 + p);
     be.upload(pp.Ls.m(), Lh.data());
-    pp.Cm = DBuf(&be, N, p);
-    be.upload(pp.Cm.m(), Ch.data());
   }
-
-  auto batch_rng = [&](size_t j, long batch) {
-    const uint64_t sd = static_cast<uint64_t>(opt.seed);
-    std::seed_seq ss{static_cast<uint32_t>(sd), static_cast<uint32_t>(sd >> 32),
-                     static_cast<uint32_t>(j), static_cast<uint32_t>(batch), 0x9e3779b9u};
-    return std::mt19937_64(ss);
-  };
-
-  if (opt.perm_dump > 0) {
-    const PermPheno& pp = pps[0];
-    TsvWriter w(opt.out + ".perms.txt");
-    std::ostringstream os;
-    for (size_t t = 0; t < pp.n; ++t) os << (t ? " " : "") << ds.iid[pp.rows[t]];
-    os << '\n';
-    auto rng = batch_rng(0, 0);
-    std::vector<uint32_t> perm;
-    for (long b = 0; b < opt.perm_dump; ++b) {
-      pp.tree.draw(rng, perm);
-      for (size_t t = 0; t < pp.n; ++t) os << (t ? " " : "") << perm[t];
-      os << '\n';
-    }
-    w.write(os.str());
-    log_msg("Wrote %ld permutations of phenotype %s to %s.perms.txt", opt.perm_dump,
-            ds.pheno_names[0].c_str(), opt.out.c_str());
-  }
+  dump_permutations(opt, ds, pps[0], ds.pheno_names[0], 0);
 
   // Output files.
   std::vector<std::vector<std::unique_ptr<TsvWriter>>> outs(q);
@@ -177,17 +119,7 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
   int max_nc = 0;
   for (auto m : opt.models) max_nc = std::max(max_nc, model_spec(m).ncol());
   const size_t chunk = auto_chunk(N, max_nc, opt.chunk);
-  // Permuted residuals are held as N x B (x2 for the score method) doubles on the
-  // host and on the device; cap the batch so that this stays near 1 GB.
-  long B = opt.perm_batch;
-  {
-    const double per_perm = 8.0 * static_cast<double>(N) * (score ? 2 : 1);
-    const long cap = std::max<long>(16, static_cast<long>(1.0e9 / per_perm));
-    if (B > cap) {
-      log_msg("Note: --perm-batch reduced from %ld to %ld to bound memory at this sample size", B, cap);
-      B = cap;
-    }
-  }
+  const long B = perm_batch_size(opt, N, score ? 4 : 2);
   const int rows_perm = score ? 2 * static_cast<int>(B) : static_cast<int>(B);
   DBuf M(&be, N, chunk * max_nc);
   DBuf Gd(&be, std::max<size_t>(rows_perm, 1 + p), chunk * max_nc);
@@ -225,7 +157,7 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
         return x * k - x * (x - 1) / 2 + (y - x);
       };
       for (size_t j = 0; j < q; ++j) {
-        PermPheno& pp = pps[j];
+        AssocPerm& pp = pps[j];
         const double n = static_cast<double>(pp.n);
         std::vector<size_t> act;
         for (size_t v = 0; v < nv; ++v)
@@ -323,29 +255,13 @@ void run_assoc_perm(const Options& opt, GenoSource& geno, Dataset& ds, Backend& 
         std::vector<size_t> built;
         for (size_t v = 0; v < nv; ++v)
           if (keep[v]) built.push_back(v);
-        std::vector<uint32_t> perm;
         Mat PR(N, B);
         for (long batch = 0; !act.empty() && batch * B < opt.perm_max; ++batch) {
           const long Bcur = std::min<long>(B, opt.perm_max - batch * B);
-          auto rng = batch_rng(j, batch);
-          std::fill(PR.v.begin(), PR.v.end(), 0.0);
-          for (long b = 0; b < B; ++b) {
-            pp.tree.draw(rng, perm);
-            double* col = PR.col(b);
-            for (size_t t = 0; t < pp.n; ++t) col[pp.rows[t]] = pp.r[pp.rows[perm[t]]];
-          }
-          // r* = H P r and its sum of squares (||P r||^2 = ||r||^2 within the mask).
+          auto rng = perm_batch_rng(opt.seed, j, batch);
           DMat Rv = dsub(Rd.m(), 0, N, 0, B);
-          be.upload(Rv, PR.data());
-          be.gemm(true, false, 1.0, pp.Cm.m(), Rv, 0.0, Td.m());
-          Mat Th(p, B);
-          be.download(Td.m(), Th.data());
-          Mat Sh = Th;
-          chol_solve(pp.CtC_chol, Sh);
-          Vec rrb(B);
-          for (long b = 0; b < B; ++b) rrb[b] = pp.rr - dot(Th.col(b), Sh.col(b), p);
-          be.upload(Td.m(), Sh.data());
-          be.gemm(false, false, -1.0, pp.Cm.m(), Td.m(), 1.0, Rv);
+          Vec rrb;
+          permuted_residuals(be, pp, pp.r, pp.rr, pp.CtC_chol, rng, B, PR, Rv, Td, rrb);
           if (score) {
             DMat R2 = dsub(Rd.m(), 0, N, B, B);
             be.square(Rv, R2);

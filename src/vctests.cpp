@@ -60,10 +60,39 @@ std::vector<double> clean(const Vec& lam) {
 
 }  // namespace
 
+const std::vector<double>& skato_rho_grid() {
+  static const std::vector<double> grid{0.0, 0.01, 0.04, 0.09, 0.16, 0.25, 0.5, 1.0};
+  return grid;
+}
+
+Mom3 mom3(const Vec& lambda) {
+  Mom3 m;
+  for (double l : lambda) {
+    if (!(l > 0)) continue;
+    m.c1 += l;
+    m.c2 += l * l;
+    m.c3 += l * l * l;
+  }
+  return m;
+}
+
+double Mom3::sf(double q) const {
+  if (!(c2 > 0) || !(c3 > 0)) return 1.0;
+  const double df = c2 * c2 * c2 / (c3 * c3);
+  const double x = df + (q - c1) * std::sqrt(df / c2);
+  return x > 0 ? chi2_sf(x, df) : 1.0;
+}
+
+std::vector<Mom3> skato_rho_moments(const Mat& Phi) {
+  std::vector<Mom3> out;
+  for (double rho : skato_rho_grid()) out.push_back(mom3(rho_eigvals(Phi, std::min(rho, 0.999999))));
+  return out;
+}
+
 SkatoResult skato(const Vec& Us, const Mat& Phi) {
   SkatoResult res;
   const size_t m = Us.size();
-  res.rho = {0.0, 0.01, 0.04, 0.09, 0.16, 0.25, 0.5, 1.0};
+  res.rho = skato_rho_grid();
   const size_t nr = res.rho.size();
   double Qs = 0, sU = 0;
   for (double u : Us) {

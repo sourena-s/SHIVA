@@ -39,6 +39,7 @@ set(PG_SOURCES
   src/genetests.cpp
   src/vctests.cpp
   src/permtree.cpp
+  src/perm.cpp
   src/permassoc.cpp
 )
 

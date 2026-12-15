@@ -46,6 +46,8 @@ struct Step2Stat {
 };
 Step2Stat step2_test_vector(const Dataset& ds, const Step2Null& nul, const Vec& x,
                             const Options& opt);
+// Score U = x'r and its variance x'Vx - x'VC (C'VC)^-1 C'Vx for a dense vector x.
+void step2_score_parts(const Dataset& ds, const Step2Null& nul, const Vec& x, double& U, double& Var);
 // Finishes a test from the score U and its variance Var (BT: applies SPA/Firth when needed).
 Step2Stat step2_finish(const Dataset& ds, const Step2Null& nul, double U, double Var,
                        const Vec* x_dense, const Options& opt);

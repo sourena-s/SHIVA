@@ -75,6 +75,8 @@ Analysis (choose one):
                   [--build-mask max|sum|comphet] [--vc-tests skat,skato,skato-acat,acatv,acato]
                   [--vc-maxAAF X (0.01)] [--vc-weights a,b (1,25)] [--ultra-rare-mac M (10)]
                   (--aaf-bins default: 0.01; add 1 for a mask of all annotated variants)
+                  [--perm [--eb FILE] ...]  adaptive permutation p-values for every gene test
+                                            (quantitative traits; options as for --assoc --perm)
 
 Runtime:
   --out PREFIX  --threads N  --device auto|cpu|gpu  --chunk N
@@ -249,8 +251,10 @@ Options parse_options(int argc, char** argv) {
   if (!o.eb_file.empty() && !o.perm) fail("--eb is used with --perm");
   if ((o.eb_within || o.eb_whole) && o.eb_file.empty()) fail("--within / --whole need a block file (--eb)");
   if (o.perm) {
-    if (o.mode != Mode::Assoc) fail("--perm is available with --assoc");
-    if (o.method != Method::Expected && o.method != Method::Score)
+    const bool gene_perm = (o.mode == Mode::Step2 && o.gene_based());
+    if (o.mode != Mode::Assoc && !gene_perm)
+      fail("--perm is available with --assoc, and with gene-based tests in --step2 (--set-list)");
+    if (o.mode == Mode::Assoc && o.method != Method::Expected && o.method != Method::Score)
       fail("--perm supports --method expected or score");
     if (o.perm_batch < 1 || o.perm_max < o.perm_batch || o.perm_hits < 1)
       fail("--perm needs --perm-batch >= 1, --perm-max >= --perm-batch and --perm-hits >= 1");

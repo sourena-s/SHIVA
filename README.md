@@ -12,6 +12,8 @@ It covers three families of analysis in one binary:
   and step 2 (score tests with SPA or Firth correction).
 * **Gene-based rare-variant tests** on step-2 nulls: burden masks and
   SKAT / SKAT-O / SKATO-ACAT / ACAT-V / ACAT-O.
+* **Adaptive permutation p-values** with FSL PALM's exchangeability blocks, for the
+  single-variant tests and for the gene-based tests of quantitative traits.
 
 > Status: v0.1. Every statistic is checked against independent reference code, the
 > exchangeability-block permutations against sets enumerated by PALM itself, and step 2
@@ -129,6 +131,27 @@ moments (GPU when available); the batch is reduced automatically if N × batch w
 Output: `{out}.{pheno}.{model}.{method}.perm.tsv` with CHISQ, asymptotic P, EMP_P, NPERM, HITS.
 Not included: sign-flipping (PALM `-ise`) and variance groups (`-vg`).
 
+**Gene-based tests** (step 2 with `--set-list`, quantitative traits) take the same options:
+
+```bash
+plink2_gpu --bgen exome.bgen --sample exome.sample --pheno ph.txt --pheno-name bmi \
+  --covar cov.txt --covar-name age,sex,PC1-PC10 --step2 --pred s1_pred.list \
+  --anno-file anno.txt --set-list sets.txt --mask-def masks.txt --vc-tests skat,skato,acatv,acato \
+  --perm --eb eb.csv --perm-max 1000000 --out gene
+```
+
+The LOCO- and covariate-adjusted residuals are permuted within the blocks and re-residualised
+(Freedman–Lane); every row of the output (each burden mask, SKAT, SKAT-O, SKATO-ACAT, ACAT-V,
+ACAT-O) is recomputed for each permutation and stops adaptively on its own. The output gains
+the columns `EMP_P NPERM HITS`; the asymptotic columns are unchanged. Inside the permutations,
+SKAT-O and the combination tests use a three-moment χ² approximation for their inner p-values;
+observed and permuted data go through the same function, so the permutation p-value does not
+depend on its accuracy. This is where permutation pays off most: it needs no mixture
+distribution, and it is the way to get valid p-values when samples are related or clustered
+(families as blocks). Binary traits are refused: permuting residuals is not valid for the
+logistic model with a LOCO offset, and for unbalanced binary traits use the SPA/Firth-corrected
+tests instead.
+
 **Joint multi-phenotype test** (`--mpheno-joint`, quantitative traits): multivariate regression on
 the expected encoding, Wilks' Λ with Bartlett's χ² approximation (df = traits × model df).
 
@@ -146,8 +169,17 @@ plink2_gpu --bgen imputed.bgen --sample imputed.sample --pheno ph.txt --pheno-na
 * Step 1: level 0 = ridge regressions on blocks of `--bsize` variants over a heritability grid
   (`--h2-grid`, default 0.01,0.25,0.5,0.75,0.99) with K-fold CV; level 1 = ridge (QT) or
   ridge-logistic (BT) across level-0 predictors with CV-chosen shrinkage; LOCO predictions per
-  chromosome. Writes `{out}_N.loco` and `{out}_pred.list` (REGENIE's file layout; see limitations).
+  chromosome. Writes `{out}_N.loco` and `{out}_pred.list`.
   Chromosome labels are matched loosely between steps and files (`chr1` = `01` = `1`, `23` = `X`).
+* **Step-1 files are REGENIE's**, in layout and in units, so either tool's step 2 can read the
+  other's step 1: header `FID_IID id …`, rows `1`…`23` in order (23 = X; a chromosome that had no
+  step-1 variants gets the whole-genome prediction), `NA` where the phenotype is missing;
+  quantitative traits hold the prediction for the covariate-adjusted phenotype divided by its
+  scale ‖residual‖/√(n − covariates), binary traits the prediction on the logit scale.
+  This follows REGENIE's source code and is tested on files laid out as REGENIE writes them, but
+  **has not been tried with a file made by a REGENIE binary** (none could be run here).
+  `.loco` files written by earlier versions of this tool (phenotype units, no `NA`) must be
+  regenerated.
 * Step 2: QT — linear score test on y − LOCO with covariates projected out; BT — logistic null
   with the LOCO prediction as offset, score test, and when p < `--pthresh` (0.05) either a
   saddlepoint approximation (`spa`, default) or Firth penalised-likelihood LRT (`firth`).
@@ -192,6 +224,8 @@ Gene sets run in parallel across threads; rare-variant genotypes are held sparse
 | Genotype moments for a chunk of variants (probabilities → E[x], E[xx'], …) | kernel | OpenMP |
 | `expected` / `threshold` linear regression, `score` tests (QT and BT), multi-phenotype test, step-2 score tests | one GEMM per chunk & phenotype | BLAS |
 | Permutations (`--perm`): re-residualisation and statistics for a batch of permutations | GEMM per batch | BLAS |
+| Gene-test permutations: permuting and re-residualising the residuals | GEMM per batch | BLAS |
+| Gene-test permutations: statistics of every gene (sparse genotypes × permuted residuals) | — | OpenMP across genes |
 | Step 1: covariate projection, X'X per fold, level-0/1 predictions, W'VW for ridge-logistic | GEMM | BLAS |
 | Per-variant fits: `ml`, `em`, `newml`, logistic `expected`/`threshold`, interaction tests, Firth, SPA | — | OpenMP across variants |
 | Gene-based tests (sparse) | — | OpenMP across genes |
@@ -226,6 +260,9 @@ against REGENIE's published example output. CI runs all of them.
 | **`--perm` block trees vs PALM itself** | every permutation PALM enumerates for 9 designs (within, whole, both, multi-level, `hcp2blocks`-style families, scrambled rows, label-order cases) | identical permutation sets, uniform draws |
 | `--perm` statistics (expected, score) | independent Freedman–Lane in numpy with the same permutations | identical hit counts |
 | `--perm` on a null phenotype | asymptotic p | Spearman 0.96 at 10 hits |
+| `--perm` for gene tests (burden, SKAT, SKAT-O, SKATO-ACAT, ACAT-V, ACAT-O) | independent Freedman–Lane in numpy/scipy recomputing every statistic for the same 300 permutations | identical hit counts (28 rows over 4 genes) |
+| `--perm` for gene tests on a null phenotype, family blocks | asymptotic p | Spearman 0.95; 3.6% of rows below 0.05 |
+| step-1 file layout and units | REGENIE's reader and writer (source code) | header, rows 1–23, `NA`, units as REGENIE; a file with REGENIE's column order and tabs gives identical step 2 |
 
 ```bash
 python3 tests/simulate.py testdata
@@ -248,10 +285,19 @@ tests/gpu_parity.sh build-cuda/plink2_gpu        # on a GPU machine
 * SKAT and SKAT-O for **binary traits with extreme imbalance and very rare variants** stay mildly
   anti-conservative after correction (3.6% cases, MAC < 40: about 1.4× the nominal rate at 0.01 and
   3× at 0.001; calibrated at 10% cases). Burden, ACAT-V and single-variant tests are calibrated.
+  Cause (measured on that simulation): SKAT's Q is a sum of squared scores, and with well under
+  one expected case among a variant's carriers those scores are far from normal. Q has the right
+  mean, but 1.4× the variance and an excess kurtosis of about 7 against 2 for the χ² mixture it is
+  compared with. The correction used here (REGENIE's) rescales each variant's variance from its
+  SPA/Firth test, which repairs single-variant tails but not the fourth moments that drive Q.
+  Matching the variance and kurtosis of Q by resampling the outcomes (the small-sample adjustment
+  of the SKAT package) gave 0.045 / 0.008 / 0.002 at 0.05 / 0.01 / 0.001 in a prototype; it is
+  not implemented.
 * Step 1 differs from REGENIE in details (out-of-fold level-1 predictions for LOCO, logistic-null
-  residuals at level 0). **Do not mix step-1 files between the two tools**: the `.loco` layout is
-  the same, but for quantitative traits this tool writes predictions on the phenotype's own scale,
-  whereas REGENIE writes them for the standardised covariate-adjusted phenotype.
+  residuals at level 0), so predictions from the two tools are close but not equal; the files are
+  interchangeable (see above). With missing phenotype values, REGENIE residualises on the
+  covariates over all analysed samples after mean-imputing, whereas this tool fits each phenotype
+  on its own non-missing samples, so the two differ slightly there.
 * REGENIE's SBAT test, singleton masks and `--lowmem` are not implemented; step 1 keeps level-0
   predictions in memory (samples × blocks × 5 doubles per phenotype).
 * `INFO` assumes diploid genotypes; for hemizygous males coded 0/2 it is not meaningful.

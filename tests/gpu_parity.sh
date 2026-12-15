@@ -27,7 +27,10 @@ run_both score    "${G[@]}" "${COV[@]}" --pheno-name qt,bt --assoc --method scor
 run_both thresh   "${G[@]}" "${COV[@]}" --pheno-name qt --assoc --method threshold
 run_both perm     "${G[@]}" "${COV[@]}" --pheno-name qt2 --assoc --method score --perm --perm-batch 200 --perm-max 2000
 run_both mpheno   "${G[@]}" "${COV[@]}" --pheno-name qt,qt2 --mpheno-joint
-run_both step1    --bed "$D/geno" --pheno "$D/pheno.txt" "${COV[@]}" --pheno-name qt,bt --step1 --bsize 100
+run_both step1    --bed "$D/geno" --pheno "$D/pheno.txt" "${COV[@]}" --pheno-name qt,bt,qt2 --step1 --bsize 100
+run_both geneperm "${G[@]}" "${COV[@]}" --pheno-name qt2 --step2 --pred "$D/cpu_step1_pred.list" \
+  --anno-file "$D/anno.txt" --set-list "$D/setlist.txt" --mask-def "$D/masks.txt" \
+  --vc-tests skat,skato,acatv,acato --vc-maxAAF 0.05 --perm --perm-batch 200 --perm-max 2000
 "$BIN" "${G[@]}" "${COV[@]}" --pheno-name qt,bt --step2 --pred "$D/cpu_step1_pred.list" --device cpu --out "$D/cpu_step2" > /dev/null 2>&1
 "$BIN" "${G[@]}" "${COV[@]}" --pheno-name qt,bt --step2 --pred "$D/gpu_step1_pred.list" --device "$DEV2" --out "$D/gpu_step2" > /dev/null 2>&1
 
@@ -60,9 +63,11 @@ for cpu in sorted(glob.glob(f"{D}/cpu_*")):
     print(f"{status} {os.path.basename(cpu):40s} max rel diff {diff:.2e}")
 # LOCO predictions (rows = chromosomes)
 for cpu in sorted(glob.glob(f"{D}/cpu_*.loco")):
-    a = np.loadtxt(cpu, skiprows=1, usecols=None, dtype=str)[:, 1:].astype(float)
-    b = np.loadtxt(cpu.replace("/cpu_", "/gpu_"), skiprows=1, dtype=str)[:, 1:].astype(float)
-    diff = np.max(np.abs(a - b)) / (np.max(np.abs(a)) + 1e-12)
+    # NA marks samples whose phenotype is missing; it must sit in the same places
+    load = lambda f: np.genfromtxt(f, skip_header=1, missing_values="NA", filling_values=np.nan)[:, 1:]
+    a, b = load(cpu), load(cpu.replace("/cpu_", "/gpu_"))
+    ok = np.isfinite(a)
+    diff = 1.0 if (ok != np.isfinite(b)).any() else np.max(np.abs(a[ok] - b[ok])) / (np.max(np.abs(a[ok])) + 1e-12)
     bad += diff >= 1e-6
     print(f"{'OK ' if diff < 1e-6 else 'DIFF'} {os.path.basename(cpu):40s} max rel diff {diff:.2e}")
 print("GPU and CPU outputs agree" if bad == 0 else f"{bad} file(s) differ")

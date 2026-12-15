@@ -51,13 +51,20 @@ def dosage(v):
 
 
 def load_loco(path):
+    """LOCO file -> {chromosome label: predictions}; NA (missing phenotype) becomes nan."""
     lines = open(path).read().split("\n")
     out = {}
     for l in lines[1:]:
         if l.strip():
             f = l.split()
-            out[f[0]] = np.array(f[1:], float)
+            out[f[0]] = np.array([np.nan if x == "NA" else float(x) for x in f[1:]])
     return out
+
+
+def qt_scale(y, m):
+    """REGENIE's scale of a quantitative trait: ||residual on covariates|| / sqrt(n - p)."""
+    r0 = sm.OLS(y[m], C[m]).fit().resid
+    return np.sqrt(r0 @ r0 / (m.sum() - C.shape[1]))
 
 
 # ---------------------------------------------------------------- step 1 + step 2 runs
@@ -75,12 +82,34 @@ mq = ~np.isnan(yq)
 rq = sm.OLS(yq[mq], C[mq]).fit().resid
 cors = [np.corrcoef(rq, loco["qt"][c][mq])[0, 1] for c in ["1", "2", "3"]]
 check("step1 LOCO predictions correlate with qt residual", min(cors) > 0.05, f"r = {np.round(cors, 3)}")
-sd_qt = np.mean([loco["qt"][c].std() for c in "123"])
-sd_null = np.mean([loco["null"][c].std() for c in "123"])
+# the file holds predictions in units of the standardised residual phenotype; compare in phenotype units
+yn = ph.null.to_numpy(float)
+mn = ~np.isnan(yn)
+sd_qt = np.mean([np.nanstd(loco["qt"][c]) for c in "123"]) * qt_scale(yq, mq)
+sd_null = np.mean([np.nanstd(loco["null"][c]) for c in "123"]) * qt_scale(yn, mn)
 check("step1 shrinks the null phenotype's predictions", sd_null < 0.25 * sd_qt, f"sd(LOCO) qt={sd_qt:.3f} null={sd_null:.3f}")
 
-# ---------------------------------------------------------------- QT step 2
+# ---------------------------------------------------------------- LOCO file format (REGENIE's)
+lines = open(f"{D}/r1_1.loco").read().split("\n")
+hdr = lines[0].split()
+labels = [l.split(" ", 1)[0] for l in lines[1:] if l.strip()]
+ids_ok = hdr[0] == "FID_IID" and hdr[1:] == [f"{i}_{i}" for i in cv.IID]
+n_na = sum(l.split().count("NA") for l in lines[1:24])
+check("LOCO file layout is REGENIE's (header, rows 1..23 in order, NA for missing phenotypes)",
+      ids_ok and labels[:23] == [str(c) for c in range(1, 24)] and n_na == 23 * int(np.isnan(ph.qt).sum()),
+      f"{len(hdr) - 1} samples, rows {labels[0]}..{labels[22]}, {n_na} NA")
+full = loco["qt"]["4"]  # no step-1 variants on chromosome 4: nothing is left out
+check("LOCO row of a chromosome without step-1 variants is the full prediction",
+      np.nanstd(full) > np.nanstd(loco["qt"]["1"]) and np.allclose(loco["qt"]["4"], loco["qt"]["23"], equal_nan=True),
+      f"sd full {np.nanstd(full):.3f} vs LOCO chr1 {np.nanstd(loco['qt']['1']):.3f}")
+
+# ---------------------------------------------------------------- QT step 2, computed the way REGENIE does
+# REGENIE step 2 (quantitative): the phenotype is residualised on the covariates and divided by
+# its scale; res = that - LOCO prediction; the genotype is residualised on the covariates;
+# chi2 = (g'res)^2 / (g'g * res'res / (n - p)); BETA is reported on the phenotype's scale.
 res = pd.read_csv(f"{D}/r2_none_qt.regenie", sep=" ")
+sy = qt_scale(yq, mq)
+r_std = sm.OLS(yq[mq], C[mq]).fit().resid / sy
 worst = 0
 for v in list(range(0, 30)) + [5, 300, 420]:
     vid = IDS[v]
@@ -88,15 +117,13 @@ for v in list(range(0, 30)) + [5, 300, 420]:
     if row.empty:
         continue
     row = row.iloc[0]
-    yy = yq[mq] - loco["qt"][CHR[v]][mq]
-    r = sm.OLS(yy, C[mq]).fit().resid
-    s2 = r @ r / (mq.sum() - C.shape[1])
-    x = dosage(v)[mq]
-    xt = sm.OLS(x, C[mq]).fit().resid
-    beta = xt @ r / (xt @ xt)
-    chi2 = (xt @ r) ** 2 / (s2 * (xt @ xt))
+    rr_ = r_std - loco["qt"][CHR[v]][mq]
+    xt = sm.OLS(dosage(v)[mq], C[mq]).fit().resid
+    s2 = rr_ @ rr_ / (mq.sum() - C.shape[1])
+    beta = sy * (xt @ rr_) / (xt @ xt)
+    chi2 = (xt @ rr_) ** 2 / (s2 * (xt @ xt))
     worst = max(worst, abs(row.BETA - beta) / abs(beta), abs(row.CHISQ - chi2) / chi2, abs(row.N - mq.sum()))
-check("step2 QT score test vs numpy", worst < 2e-5, f"worst rel diff {worst:.1e}")
+check("step2 QT = score test on y - scale_Y * LOCO (LOCO file in REGENIE's units)", worst < 5e-5, f"worst rel diff {worst:.1e}")
 
 # ---------------------------------------------------------------- BT step 2 (score, SPA, Firth)
 yb = ph.bt.to_numpy(float) - 1
@@ -236,7 +263,7 @@ def null_parts(pheno, chrom):
         y = ph[pheno].to_numpy(float)
         m = ~np.isnan(y)
         y = np.where(m, y, 0)
-        yy = y - loco[pheno][chrom]
+        yy = y - qt_scale(y, m) * np.nan_to_num(loco[pheno][chrom])
         fit = sm.OLS(yy[m], C[m]).fit()
         r = np.zeros(N)
         r[m] = fit.resid
@@ -412,8 +439,8 @@ import shutil
 with open(f"{D}/r1_alt_pred.list", "w") as fo:
     for i, nm in enumerate(["qt", "bt", "null"]):
         lines = open(f"{D}/r1_{i + 1}.loco").read().split("\n")
-        relab = {"1": "chr1", "2": "02", "3": "3"}
-        out_lines = [lines[0]] + [" ".join([relab[l.split(" ", 1)[0]], l.split(" ", 1)[1]]) for l in lines[1:] if l.strip()]
+        relab = {"1": "chr1", "2": "02"}
+        out_lines = [lines[0]] + [" ".join([relab.get(l.split(" ", 1)[0], l.split(" ", 1)[0]), l.split(" ", 1)[1]]) for l in lines[1:] if l.strip()]
         open(f"{D}/r1_alt_{i + 1}.loco", "w").write("\n".join(out_lines) + "\n")
         fo.write(f"{nm} {D}/r1_alt_{i + 1}.loco\n")
 with open(f"{D}/setlist_chr.txt", "w") as fo:
@@ -429,6 +456,32 @@ a = pd.read_csv(f"{D}/gc_alt_null.regenie", sep=" ")
 same_g = len(a) == len(gres) and np.allclose(a.LOG10P, gres.LOG10P)
 check("chromosome labels chr1 / 02 / 3 match 1 / 2 / 3 (LOCO files and set lists)", same and same_g,
       f"single-variant identical: {same}; gene-based identical: {same_g} ({len(a)} rows)")
+
+# ---------------------------------------------------------------- LOCO files laid out as REGENIE writes them
+# REGENIE writes the columns in the lexicographic order of FID_IID and exactly rows 1..23
+# (tab or space separated). Such a file must give the same step-2 results as our own.
+# A sample with a phenotype but an NA prediction must be an error (as in REGENIE).
+with open(f"{D}/r1_rg_pred.list", "w") as fo, open(f"{D}/r1_na_pred.list", "w") as fn:
+    for i, nm in enumerate(["qt", "bt", "null"]):
+        rows = [l.split(" ") for l in open(f"{D}/r1_{i + 1}.loco").read().split("\n") if l.strip()]
+        order = [0] + sorted(range(1, len(rows[0])), key=lambda c: rows[0][c])
+        with open(f"{D}/r1_rg_{i + 1}.loco", "w") as f2:
+            for r_ in rows[:24]:
+                f2.write("\t".join(r_[c] for c in order) + "\n")
+        fo.write(f"{nm} {D}/r1_rg_{i + 1}.loco\n")
+        first = next(c for c in range(1, len(rows[1])) if rows[1][c] != "NA")
+        for r_ in rows[1:]:
+            r_[first] = "NA"
+        open(f"{D}/r1_na_{i + 1}.loco", "w").write("\n".join(" ".join(r_) for r_ in rows) + "\n")
+        fn.write(f"{nm} {D}/r1_na_{i + 1}.loco\n")
+run(["--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt,bt", *COV,
+     "--step2", "--pred", f"{D}/r1_rg_pred.list", "--out", f"{D}/r2_rg"])
+same = all(open(f"{D}/r2_rg_{t}.regenie").read() == open(f"{D}/r2_spa_{t}.regenie").read() for t in ["qt", "bt"])
+rr_ = subprocess.run([BIN, "--bgen", f"{D}/geno.bgen", "--pheno", f"{D}/pheno.txt", "--pheno-name", "qt", *COV,
+                      "--step2", "--pred", f"{D}/r1_na_pred.list", "--out", f"{D}/r2_na"], capture_output=True, text=True)
+check("LOCO file in REGENIE's layout (columns sorted by FID_IID, rows 1..23 only, tabs) gives identical step 2",
+      same and rr_.returncode != 0 and "no LOCO prediction" in rr_.stderr,
+      f"identical: {same}; NA prediction for a phenotyped sample -> {rr_.stderr.strip().splitlines()[-1][:90] if rr_.stderr.strip() else 'no error'}")
 
 # ---------------------------------------------------------------- REGENIE's own example output
 import os
